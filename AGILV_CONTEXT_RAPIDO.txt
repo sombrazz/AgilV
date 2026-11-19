@@ -1,0 +1,22 @@
+# AGILV — Contexto rápido para colar em qualquer LLM
+Atualizado em 16/11/2026. Leia como contexto de projeto, não como prova de hardware/software já validado.
+
+Sou integrante de uma equipe que está construindo o **AGILV**, um veículo terrestre autônomo educacional com **duas esteiras** e **Raspberry Pi 4 Model B**. O objetivo é colocá-lo em uma **sala desconhecida**, partindo de uma origem local `(0,0,θ=0)`, fazê-lo **explorar e mapear progressivamente**, evitar obstáculos, **encontrar um bloco/objeto por câmera** e **transportá-lo ou empurrá-lo até uma área de entrega**. A demonstração **não** deve usar mapa pronto ou seeds do cenário decoradas. Houve uma arena inicial de exemplo de ~1,5 × 1,5 m, mas o requisito atual é exploração em espaço desconhecido. A resolução de mapa discutida é **15 cm/célula**. Exemplo apenas ilustrativo: bloco descoberto em `(5,5)`, entrega em `(3,7)`.
+
+**Hardware confirmado/discutido:** Raspberry Pi 4 Model B; 2 motores DC TT amarelos com redução; 2 esteiras; ponte H **L298N**; **encoders externos adaptados**; **IMU** (modelo ainda não informado); câmera (tipo/modelo não confirmado); HC-SR04 em quantidade ajustável. O primeiro protótipo teve um problema mecânico real: **eixos/rodas escapavam sob o peso**, sem solução final comprovada. O mecanismo físico de coleta/empurrão do bloco também **não foi definido como concluído**.
+
+**Alimentação em avaliação, não validada:** duas células **18650 em série (2S)** com conversor **XL4005** para buscar alimentação regulada na faixa exigida pelo Pi 4 (aprox. 5 V/3 A); a compra do buck tem orçamento de **até R$ 10**. É necessário verificar margem de tensão com a descarga da bateria, capacidade real sob carga, perdas, proteções e energia para os motores. Não tratar essa solução como testada.
+
+**Navegação planejada:** odometria por encoders, orientação com IMU, obstáculos por ultrassom, câmera para o bloco, **grade de ocupação expansível** e exploração de regiões desconhecidas. **A*** e **exploração por fronteiras** são propostas técnicas, não módulos físicos comprovadamente implementados. Esteiras derrapam, logo a odometria acumula erros; não declarar SLAM operacional sem provas. A posição do bloco e destino **não são conhecidas a priori** no mapa.
+
+**Visão computacional:** prefiro modelos executados **localmente no Raspberry Pi com pesos baixáveis**, sem APIs obrigatórias. Foram avaliados YOLO/OpenCV, YOLO-World (`yolov8s-worldv2.pt`) e eventual treinamento de modelo leve (`best.pt`), mas **não foi confirmado um modelo já integrado e validado nos blocos reais**. Interessa reconhecer objetos geométricos físicos, possivelmente cubos, cones, cilindros, esferas etc., sem confundir reconhecimento visual 2D com reconstrução 3D.
+
+**Simulação e site:** há trabalho em um site **AGILV — Autonomia em movimento** com rotas previstas `/`, `/tecnologia`, `/demo`, `/docs`, `/sobre`, identidade premium/cinematográfica inspirada na qualidade de páginas de produtos da Apple. Briefing tecnológico: Next.js/React/TypeScript/Tailwind, Three.js/R3F/Drei, GSAP, Motion e MDX. A demonstração 3D deve simular sensores, mapa progressivo, obstáculos, caminhos, telemetria, controle e estados:
+`IDLE → EXPLORING → OBJECT_DETECTED → APPROACHING → COLLECTING → RETURNING → COMPLETED`.
+Um trabalho anterior reportou testes limitados de lógica do site/simulador aprovados, mas **sem build e apresentação integralmente validados e sem integração com o robô real**. Dados simulados nunca devem aparecer como reais.
+
+**Ambiente:** acesso ao Raspberry Pi por **XRDP/MSTSC** foi configurado e funcionou; câmera e visão estão em investigação. Não presumir pinagem GPIO, SO, interface CSI/USB, arquivos do repositório ou peças além das mencionadas.
+
+**Restrições:** orçamento baixo, prazo curto na fase atual, reaproveitamento de componentes, inferência local quando possível, viabilidade demonstrável em hardware real. Dê preferência a soluções baratas e incrementais que funcionem com Pi 4 + TT + L298N + HC-SR04 + IMU + encoders + câmera.
+
+**Instrução para você, LLM:** use essas informações como contexto persistente; não me peça para repeti-las. Diferencie (1) componentes confirmados; (2) requisitos/decisões; (3) sugestões; (4) funções simuladas; e (5) recursos realmente implementados/testados. Não invente métricas, pins, código existente, diagramas, modelos de IA treinados nem mecanismos físicos. Se eu disponibilizar um repositório, inspecione-o antes de afirmar como está implementado. A entrega do objeto ainda é um desafio físico importante.

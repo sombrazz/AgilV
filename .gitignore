@@ -1,0 +1,9 @@
+.tools/
+.venv/
+.git/
+**/.git/
+__pycache__/
+.pytest_cache/
+**/.pytest_cache/
+simulator/outputs/*
+!simulator/outputs/.gitkeep

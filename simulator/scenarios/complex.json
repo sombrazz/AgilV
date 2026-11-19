@@ -1,0 +1,6 @@
+{"name":"complex","size":1.5,"start":{"x":0.225,"y":0.225,"theta":0},"obstacles":[
+  {"kind":"rectangle","x":0.48,"y":0.0,"width":0.10,"height":0.90},
+  {"kind":"rectangle","x":0.98,"y":0.60,"width":0.10,"height":0.90},
+  {"kind":"circle","x":0.77,"y":0.30,"radius":0.07},
+  {"kind":"rectangle","x":0.10,"y":1.28,"width":0.20,"height":0.10}
+]}

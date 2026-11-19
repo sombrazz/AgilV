@@ -1,0 +1,5 @@
+{"name":"static","size":1.5,"start":{"x":0.225,"y":0.225,"theta":0},"obstacles":[
+  {"kind":"rectangle","x":0.60,"y":0.50,"width":0.22,"height":0.30},
+  {"kind":"circle","x":1.12,"y":1.05,"radius":0.12},
+  {"kind":"rectangle","x":0.22,"y":1.08,"width":0.25,"height":0.14}
+]}

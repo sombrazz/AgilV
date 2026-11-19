@@ -1,0 +1,1 @@
+{"name":"room_replan","size":1.8,"start":{"x":0.45,"y":0.65,"theta":0},"obstacles":[],"blocks":[{"id":"blue-1","color":"blue","shape":"square","x":0.9,"y":0.65}],"events":[{"time":15,"obstacle":{"kind":"rectangle","x":1.02,"y":0.56,"width":0.07,"height":0.18}}]}
