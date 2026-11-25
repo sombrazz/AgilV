@@ -1,0 +1,14 @@
+path: .
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 3
+names: ['ball', 'cube', 'cylinder']
+
+roboflow:
+  workspace: yolo-eqchw
+  project: 3d-shapes-aerrd
+  version: 2
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/yolo-eqchw/3d-shapes-aerrd/dataset/2

@@ -1,0 +1,28 @@
+# Secrets & local environments
+.env
+.venv/
+__pycache__/
+*.pyc
+*.tmp
+*.log
+
+# Model weights (excluded from Git; download or train locally)
+*.pt
+*.pth
+*.onnx
+*.weights
+*.ckpt
+*.safetensors
+weights/
+
+# Ultralytics caches & ad-hoc outputs
+*.cache
+train/predicoes/
+train/predicoes_webcam/
+train/runs/detect/
+train/runs/*/weights/
+
+# Raw dataset image/label splits (download via Roboflow link in train/README.md)
+train/3D shapes.v2i.yolov8/train/
+train/3D shapes.v2i.yolov8/valid/
+train/3D shapes.v2i.yolov8/test/

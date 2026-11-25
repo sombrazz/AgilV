@@ -1,0 +1,6 @@
+ultralytics>=8.4.0,<9
+opencv-python>=4.8
+numpy>=1.24
+clip @ https://github.com/ultralytics/CLIP/archive/refs/heads/main.zip
+inference-sdk>=1.5,<2
+pillow>=10,<14
