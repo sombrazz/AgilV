@@ -1,0 +1,32 @@
+IMU Mpu-6050
+vcc branco 
+gnd amarelo
+scl marrom gpio3
+sda preto gpio2
+
+ponteH L298N
+in1 gpio5
+in2 roxo gpio6
+in3 gpio7
+in4 marrom gpio1
+
+encoder motor
+signal gpio13
+
+servo l
+verde gpio23
+
+servo r
+azul gpio24
+
+ultrassonico dianteiro
+echo gpio20
+trigger gpio21
+
+ultrassonico l
+echo roxo gpio19
+trigger azul gpio26
+
+ultrassonico r
+echo gpio17
+trigger gpio27

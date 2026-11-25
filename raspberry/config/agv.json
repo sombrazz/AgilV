@@ -1,0 +1,59 @@
+{
+  "gpiochip": 0,
+  "ponte_h": {
+    "in1": 5,
+    "in2": 6,
+    "in3": 7,
+    "in4": 1,
+    "habilitacao": null,
+    "ena": null,
+    "enb": null,
+    "canal_esquerdo": "A",
+    "inverter_esquerdo": false,
+    "inverter_direito": false
+  },
+  "ultrassons": {
+    "frente": {"trig": 21, "echo": 20},
+    "esquerda": {"trig": 26, "echo": 19},
+    "direita": {"trig": 27, "echo": 17}
+  },
+  "encoder": {
+    "gpio": 13,
+    "pulsos_por_volta": null
+  },
+  "imu": {
+    "barramento": 1,
+    "endereco": 104
+  },
+  "garra": {
+    "servo_esquerdo": 23,
+    "servo_direito": 24,
+    "aberta_us": [1464, 867],
+    "fechada_us": [867, 1464],
+    "assentar_s": 0.7,
+    "manter_fechada": false
+  },
+  "movimento": {
+    "potencia": 0.35,
+    "passo_s": 0.25,
+    "folga_frente_cm": 25,
+    "folga_lateral_cm": 15
+  },
+  "coleta": {
+    "potencia": 0.30,
+    "passo_s": 0.10,
+    "inicio_max_cm": 35,
+    "encaixe_min_cm": 2,
+    "encaixe_max_cm": null,
+    "limite_s": 8
+  },
+  "tabuleiro": {
+    "divisoes": 8,
+    "bloqueadas": [],
+    "cm_por_pulso": null,
+    "sinal_giro": 1,
+    "raio_chassi_cm": null,
+    "alcance_garra_cm": null,
+    "raio_bloco_cm": null
+  }
+}

@@ -1,0 +1,183 @@
+<div className="docsLayout">
+  <aside className="docsToc">
+    <strong>Neste guia</strong>
+    <nav aria-label="Índice da documentação">
+      <ol>
+        <li><a href="#escopo">Escopo do protótipo</a></li>
+        <li><a href="#arquitetura">Arquitetura e portas</a></li>
+        <li><a href="#hardware">Hardware e GPIO</a></li>
+        <li><a href="#seguranca">Segurança e modos</a></li>
+        <li><a href="#calibracao">Calibração</a></li>
+        <li><a href="#mapa">Mapa e representação 3D</a></li>
+        <li><a href="#visao">Visão e estimativa do cubo</a></li>
+        <li><a href="#missao">Missão virtual</a></li>
+        <li><a href="#api">API local</a></li>
+        <li><a href="#setup">Setup do Raspberry</a></li>
+        <li><a href="#desenvolvimento">Desenvolvimento</a></li>
+        <li><a href="#limitacoes">Limitações e pendências</a></li>
+      </ol>
+    </nav>
+  </aside>
+
+  <div className="docsArticle">
+    <section>
+      <h2 id="escopo">Escopo do protótipo</h2>
+      <p>O AgilV é um protótipo educacional com duas esteiras, garra, sensores e Raspberry Pi 4. O repositório reúne o controlador físico, o painel web, a visão no notebook e um simulador de missão. O site apresenta e opera essas camadas; não substitui o firmware.</p>
+      <p>O controlador físico oferece direção manual, entregas no tabuleiro conhecido em Assistido e exploração em Missão. Os modos autônomos ainda aguardam validação na arena física.</p>
+      <blockquote>
+        <p>Esta documentação descreve código e configuração. Ela não atesta montagem final, ensaios elétricos ou mecânicos, precisão dos sensores, desempenho do detector nem operação segura do robô.</p>
+      </blockquote>
+    </section>
+
+    <section>
+      <h2 id="arquitetura">Arquitetura e portas</h2>
+      <p>O Pi concentra controle e aquisição. O notebook executa a inferência, evitando colocar o YOLO no processo do controlador.</p>
+      <ul>
+        <li><strong>Controlador no Pi:</strong> <code>agv.py</code> inicia o pacote <code>agilv_pi</code>, que aciona o L298N e os servos, lê os sensores e controla o movimento.</li>
+        <li><strong>API no Pi, porta 8080:</strong> <code>painel.py --hardware --api-only</code> abre o GPIO e publica telemetria para o painel hospedado no notebook.</li>
+        <li><strong>Câmera no Pi, porta 8000:</strong> <code>visao.iniciar_camera</code> publica MJPEG em <code>/stream.mjpg</code> para o servidor de visão.</li>
+        <li><strong>Visão no notebook, porta 8090:</strong> <code>ready_nn/servidor_visao.py</code> aplica os pesos locais <code>best.pt</code> e publica vídeo anotado e detecções.</li>
+      </ul>
+      <p>Em terminais separados no Pi, a partir de <code>agv/raspberry</code>:</p>
+      <pre><code className="language-sh">python3 -m visao.iniciar_camera
+python3 painel.py --hardware --api-only --bind 0.0.0.0 --cm-por-pulso VALOR_CALIBRADO</code></pre>
+      <p>No painel do notebook, selecione Raspberry Pi e informe <code>http://IP_DO_PI:8080</code>. Qualquer dispositivo que alcance a API pode enviar comandos. Use o servidor na rede local de operação.</p>
+    </section>
+
+    <section>
+      <h2 id="hardware">Hardware e GPIO</h2>
+      <p>O hardware de referência usa Raspberry Pi 4, dois motores DC com L298N, duas esteiras, dois servos, três ultrassons, um encoder de canal único e IMU MPU-6050. Os números abaixo são <strong>GPIO BCM</strong>, reproduzidos de <code>raspberry/config/agv.json</code>.</p>
+      <table>
+        <thead><tr><th>Recurso</th><th>Sinal</th><th>GPIO BCM</th></tr></thead>
+        <tbody>
+          <tr><td>L298N</td><td>IN1 / IN2 / IN3 / IN4</td><td>5 / 6 / 7 / 1</td></tr>
+          <tr><td>Ultrassom frontal</td><td>TRIG / ECHO</td><td>21 / 20</td></tr>
+          <tr><td>Ultrassom esquerdo</td><td>TRIG / ECHO</td><td>26 / 19</td></tr>
+          <tr><td>Ultrassom direito</td><td>TRIG / ECHO</td><td>27 / 17</td></tr>
+          <tr><td>Encoder</td><td>Canal único</td><td>13</td></tr>
+          <tr><td>Garra</td><td>Servo esquerdo / direito</td><td>23 / 24</td></tr>
+          <tr><td>MPU-6050, I²C 1</td><td>SDA / SCL</td><td>2 / 3</td></tr>
+        </tbody>
+      </table>
+      <p>A IMU usa endereço decimal 104 (<code>0x68</code>) na configuração. GPIO1 e GPIO7 podem conflitar com EEPROM de HAT e SPI0; a montagem precisa ser conferida antes de energizar.</p>
+      <p><strong>Não ligue ECHO de 5 V diretamente ao GPIO.</strong> Use adaptação para 3,3 V em cada ECHO, verifique o nível do encoder, alimente servos adequadamente e mantenha GND comum. O JSON ainda contém parâmetros <code>null</code> de habilitação da ponte H, encoder, servos e encaixe; preenchê-los exige inspeção e calibração, não valores presumidos.</p>
+    </section>
+
+    <section>
+      <h2 id="seguranca">Segurança e modos de operação</h2>
+      <ul>
+        <li><strong>Manual:</strong> executa passos curtos sem a proteção dos ultrassons. Exige área livre, supervisão visual e corte de alimentação dos motores acessível. A ré não possui sensor traseiro.</li>
+        <li><strong>Assistido:</strong> usa odometria e o tabuleiro de 150 × 150 cm. O operador confirma a pose inicial e informa as casas de coleta e entrega.</li>
+        <li><strong>Missão:</strong> começa um mapa novo, sonda as direções com ultrassom e percorre passagens observadas com folga.</li>
+      </ul>
+      <p><strong>Parar</strong> envia <code>stop</code>, solicita a interrupção da ação e a tração é parada ao final do tratamento. Não é um circuito de emergência nem garante parada instantânea de toda a mecânica: um pulso já entregue a um servo pode terminar. Falha de rede também não substitui um corte físico independente.</p>
+      <p>Faça a primeira verificação com o chassi suspenso. Confirme retenção do cubo visualmente; os servos não fornecem realimentação de força ou posição.</p>
+    </section>
+
+    <section>
+      <h2 id="calibracao">Calibração de escala e giro</h2>
+      <p>Meça uma translação reta em centímetros e divida a distância pelo incremento de pulsos do encoder. Informe o resultado com <code>--cm-por-pulso</code>:</p>
+      <pre><code className="language-text">cm_por_pulso = distancia_medida_cm / pulsos_contados</code></pre>
+      <pre><code className="language-sh">python3 painel.py --hardware --api-only --bind 0.0.0.0 \
+  --cm-por-pulso VALOR --sinal-giro 1</code></pre>
+      <p>Durante a inicialização, deixe o chassi imóvel para a referência do giroscópio. O eixo Z da IMU deve ficar perpendicular ao piso. Se um giro à esquerda produzir ângulo negativo, use <code>--sinal-giro -1</code>.</p>
+      <p>Sem escala, a telemetria continua disponível, mas <code>pose</code> fica nula e o mapa físico não recebe posição. Escorregamento e deriva continuam exigindo verificação após a calibração.</p>
+    </section>
+
+    <section>
+      <h2 id="mapa">Mapa de 15 cm e representação 3D</h2>
+      <p>A sessão começa na origem <code>(x=0, y=0, θ=0)</code>, com X à frente e Y à esquerda. A pose combina giro da IMU e pulsos durante translações comandadas. Os ecos recentes são projetados em células de <strong>15 cm</strong>.</p>
+      <ul>
+        <li>O endpoint de um eco válido gera uma célula de obstáculo, exceto quando coincide com a célula atual.</li>
+        <li>As células atravessadas pelo feixe antes do endpoint são marcadas como livres.</li>
+        <li>Leituras com mais de <code>0.45 s</code> são ignoradas. O eco frontal também é ignorado com a garra fechada.</li>
+      </ul>
+      <p>As vistas 2D, 3D e Dividido representam o mesmo estado. Na cena 3D, obstáculos têm <strong>15 cm de altura apenas conceitual</strong> e o cubo tem <strong>12 cm</strong>. Ultrassom não mede altura, portanto essas dimensões verticais não são reconstrução do ambiente.</p>
+    </section>
+
+    <section>
+      <h2 id="visao">Visão no notebook e estimativa do cubo</h2>
+      <p>Com o stream do Pi ativo, execute no notebook Windows:</p>
+      <pre><code className="language-bat">{'visao\\abrir_visao.bat --fonte http://IP_DO_PI:8000/stream.mjpg'}</code></pre>
+      <p>No painel, use <code>http://localhost:8090</code> como servidor de visão quando o navegador estiver no notebook. Em outro dispositivo, inicie com <code>--bind 0.0.0.0</code> e informe <code>http://IP_DO_NOTEBOOK:8090</code>. O detector local usa <code>best.pt</code>; a caixa 2D, sozinha, não fornece profundidade.</p>
+      <p><strong>Regra de aceitação:</strong> o cubo físico só pode ser marcado como <em>estimado</em> se a pose estiver calibrada e todas estas condições forem atendidas no mesmo ciclo:</p>
+      <ul>
+        <li>detecção YOLO com classe original <code>cube</code>, análise fresca com <code>idade_s &lt;= 1.5 s</code>;</li>
+        <li>cubo centralizado, com <code>abs(erro_horizontal) &lt;= 0.15</code>;</li>
+        <li>ultrassom frontal com <code>estado="ok"</code> e <code>idade_s &lt;= 0.45 s</code>;</li>
+        <li>garra aberta, para não confundir o objeto transportado com um alvo à frente.</li>
+      </ul>
+      <p>Sem pose ou com qualquer dado ausente/antigo, não há estimativa válida. A posição resultante é aproximada pela pose e pelas leituras disponíveis: <strong>não é distância real obtida por visão estéreo, não é pose 3D do cubo e não é SLAM</strong>. Em Assistido, a estimativa pode sugerir a casa do cubo para o operador confirmar.</p>
+    </section>
+
+    <section>
+      <h2 id="missao">Missão virtual</h2>
+      <p>Selecione <strong>Simulador local</strong>, modo <strong>Missão</strong> e <strong>Iniciar exploração</strong>. A arena virtual é revelada pelas leituras de alcance e o AGV percorre células livres que ainda precisa visitar.</p>
+      <ol>
+        <li>Durante a exploração, procura uma célula livre conhecida ainda não visitada.</li>
+        <li>Usa busca em largura (BFS) sobre as células livres observadas para escolher o próximo passo.</li>
+        <li>O cubo é registrado como obstáculo quando observado.</li>
+        <li>A exploração termina quando acabam as novas passagens alcançáveis.</li>
+      </ol>
+      <p>As vistas 2D, 3D e Dividido mostram o mesmo mapa e trajeto. <strong>Parar exploração</strong> interrompe o avanço. Uma nova exploração limpa o mapa.</p>
+    </section>
+
+    <section>
+      <h2 id="api">API local do Pi</h2>
+      <table>
+        <thead><tr><th>Método e rota</th><th>Função</th></tr></thead>
+        <tbody>
+          <tr><td><code>GET /api/saude</code></td><td>Informa disponibilidade do servidor e se o hardware está ativo.</td></tr>
+          <tr><td><code>GET /api/estado</code></td><td>Retorna sensores, pose, PWM, garra, modo e mapa; sem GPIO, responde 503.</td></tr>
+          <tr><td><code>POST /api/comando</code></td><td>Envia um comando ao controlador físico.</td></tr>
+        </tbody>
+      </table>
+      <p>Envie o comando no corpo JSON da requisição.</p>
+
+      <pre><code className="language-http">{'POST /api/comando\nContent-Type: application/json\n\n{"command":"w"}'}</code></pre>
+      <p>O vocabulário da estação compreende:</p>
+      <ul>
+        <li>direção: <code>w</code>, <code>a</code>, <code>s</code>, <code>d</code>;</li>
+        <li>exploração em Missão: <code>start</code> e <code>stop</code>;</li>
+        <li>garra em Manual: <code>soltar</code>, <code>abrir</code> e <code>fechar</code>;</li>
+        <li>controle e modos: <code>stop</code>, <code>manual</code>, <code>assistido</code>, <code>missao</code>.</li>
+      </ul>
+      <p>No Pi, envie <code>missao</code> e depois <code>start</code> para explorar. Confira a fase no campo <code>exploracao</code> de <code>GET /api/estado</code>.</p>
+      <p>Para operar na arena física de 150 × 150 cm, selecione <code>assistido</code>. Registre a pose medida com <code>referencia C3 E</code> e solicite a entrega com <code>entregar D5 A1</code>. Confira a fase no campo <code>tabuleiro</code> de <code>GET /api/estado</code>.</p>
+    </section>
+
+    <section>
+      <h2 id="setup">Setup do Raspberry</h2>
+      <p>A interface <code>/setup/</code> existe e consulta <code>GET /api/setup</code>. O botão de início foi projetado para chamar <code>POST /api/setup/iniciar</code>.</p>
+      <blockquote>
+        <p><strong>A API local de setup ainda não está implementada no servidor do Pi.</strong> Sem um serviço compatível, a página informa indisponibilidade e o botão fica desabilitado. A UI não instala dependências, não prepara o sistema e não promete bootstrap automático.</p>
+      </blockquote>
+      <p>A primeira cópia dos arquivos, a configuração do Raspberry Pi OS, I²C, câmera, GPIO e calibrações continua manual, conforme os READMEs de <code>agv/raspberry</code> e <code>agv/site/site</code>.</p>
+    </section>
+
+    <section>
+      <h2 id="desenvolvimento">Desenvolvimento e verificação</h2>
+      <p>Use Node.js 22 ou 24. Em <code>agv/site/site</code>:</p>
+      <pre><code className="language-sh">npm ci
+npm run dev
+npm run check
+npm run build</code></pre>
+      <p><code>check</code> executa TypeScript sem emitir arquivos. <code>build</code> gera a exportação estática em <code>out</code>, que pode ser copiada para o diretório servido por <code>painel.py</code>.</p>
+      <p>Para os testes Python do controlador, em <code>agv/raspberry</code>:</p>
+      <pre><code className="language-sh">python -m unittest discover -v</code></pre>
+      <p>Esses comandos verificam software; não substituem inspeção visual, teste de câmera ao vivo, calibração ou ensaios supervisionados do hardware.</p>
+    </section>
+
+    <section>
+      <h2 id="limitacoes">Limitações e pendências físicas</h2>
+      <ul>
+        <li>Há um único encoder, sem sinal independente de direção. Esteiras podem escorregar e a integração da IMU deriva; a grade depende de pose estimada e não fornece localização absoluta.</li>
+        <li>As origens dos feixes são aproximadas pelo centro do chassi e os sensores laterais são assumidos a ±90°. Montagem, ângulo, superfícies e zonas cegas alteram as leituras.</li>
+        <li>Não existe sensor traseiro, realimentação de força da garra, distância estéreo nem SLAM. A proteção ultrassônica cobre somente regiões e condições observadas.</li>
+        <li>Habilitação da ponte H, escala, pulsos dos servos, encaixe, folgas e potência precisam ser definidos para a montagem real.</li>
+        <li>Alimentação sob carga, retenção mecânica, motores, servos, sensores, câmera e detecção dos objetos reais ainda requerem validação física documentada.</li>
+        <li>Missão física autônoma, integração completa entre visão e mapa e setup automatizado permanecem como desenvolvimento pendente.</li>
+      </ul>
+    </section>
+  </div>
+</div>

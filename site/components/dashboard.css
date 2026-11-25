@@ -1,0 +1,96 @@
+.dashboardShell { padding-top: 112px; padding-bottom: 64px; }
+.dashboardTop { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; padding-bottom: 26px; border-bottom: 1px solid var(--line); }
+.dashboardTop .eyebrow { margin-bottom: 14px; }
+.dashboardTop h1 { margin: 0; font-size: clamp(2.2rem, 4.4vw, 4.6rem); font-weight: 430; line-height: .95; letter-spacing: -.065em; }
+.dashboardTopMeta { display: flex; align-items: center; gap: 12px; color: #9e9a91; font: 10px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+.liveDot { width: 7px; height: 7px; border-radius: 50%; background: #65645f; }
+.liveDot.on { background: #9bd4bd; box-shadow: 0 0 0 4px #9bd4bd12; }
+.dashboardToolbar { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 20px 0; }
+.dashboardToolbar .sourceBox { min-width: 220px; }
+.dashboardToolbarActions { display: flex; gap: 8px; }
+.dashboardToolbarActions a, .dashboardToolbarActions button { min-height: 44px; padding: 11px 16px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; }
+.dashboardSummary { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 1px; margin-bottom: 20px; border: 1px solid var(--line); background: var(--line); }
+.dashboardMetric { min-width: 0; padding: 18px; background: #0c0d0e; }
+.dashboardMetric > span { display: block; color: #8f8b83; font: 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.dashboardMetric strong { display: block; margin: 8px 0 4px; font-size: clamp(1.1rem,2.2vw,1.65rem); font-weight: 450; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dashboardMetric small { color: #8f8b83; font-size: 11px; }
+.dashboardTabs { display: flex; gap: 4px; margin-bottom: 20px; padding: 4px; border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; }
+.dashboardTabs button { flex: 1; min-width: max-content; min-height: 44px; padding: 10px 18px; border-radius: 3px; color: #a29e95; font-size: 12px; }
+.dashboardTabs button[aria-selected="true"] { background: #e6e4de; color: #141414; }
+.dashboardTabs button:focus-visible, .dashboardActions button:focus-visible { outline: 2px solid #b8d9cd; outline-offset: 3px; }
+.dashboardGrid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 16px; align-items: start; }
+.dashboardCard { min-width: 0; padding: 22px; border: 1px solid var(--line); border-radius: 6px; background: #0c0d0e; }
+.dashboardCard > .dashboardCardHead { margin-bottom: 20px; }
+.dashboardCardHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+h2.dashboardCardHead { margin: 0; font-size: 16px; font-weight: 500; letter-spacing: -.025em; }
+.dashboardCardHead h2 { margin: 0; font-size: 16px; font-weight: 500; letter-spacing: -.025em; }
+.dashboardCardHead p { margin: 5px 0 0; color: #8e8a81; font-size: 12px; line-height: 1.6; }
+.dashboardCardHead small { color: #aaa69c; font: 9px var(--mono); white-space: nowrap; }
+.dashboardMapCard { grid-column: 1/-1; }
+.dashboardMapCard .mapPanel { border: 0; padding: 0; background: transparent; }
+.dashboardMapCard .arena2Head { padding-top: 0; }
+.dashboardVisionCard { grid-column: span 8; }
+.dashboardStatusCard { grid-column: span 4; }
+.dashboardHalf { grid-column: span 6; }
+.dashboardFull { grid-column: 1/-1; }
+.dashboardConnection { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 14px; }
+.dashboardConnection label { display: flex; flex-direction: column; gap: 7px; color: #aaa69d; font-size: 11px; }
+.dashboardConnection input, .dashboardSelect { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid #343633; border-radius: 4px; background: #111313; color: var(--ink); font-size: 13px; }
+.dashboardConnectionStatus { grid-column: 1/-1; margin: 0; color: #aaa69d; font-size: 12px; }
+.dashboardConnection .connectionHint { margin: 0; }
+.dashboardForm { display: grid; gap: 14px; }
+.dashboardForm label { color: #aaa69d; font-size: 11px; }
+.dashboardForm input { width: 100%; min-height: 44px; margin-top: 7px; padding: 10px 12px; border: 1px solid #343633; border-radius: 4px; background: #111313; }
+.boardControl { display: grid; gap: 12px; margin-top: 16px; }
+.boardControl p { margin: 0; }
+.boardGrid { display: grid; gap: 1px; width: min(100%, 26rem); background: var(--line); border: 1px solid var(--line); }
+.boardGrid span { display: grid; place-items: center; aspect-ratio: 1; background: #161817; color: #aaa69d; font-size: .7rem; }
+.boardGrid .blocked { background: repeating-linear-gradient(135deg, #121312 0 4px, #222422 4px 8px); color: #c0bdb5; }
+.boardGrid .pickup { outline: 1px dashed #d9d6cf; outline-offset: -3px; color: #fff; }
+.boardGrid .dropoff { box-shadow: inset 0 0 0 2px #a6a396; color: #fff; }
+.boardGrid .robot { background: var(--paper); color: #151515; font-weight: 700; }
+.boardFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.boardFields select { margin-top: 5px; }
+.dashboardActions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.dashboardActions button { min-height: 44px; padding: 10px 16px; border: 1px solid #3a3b37; border-radius: 4px; background: #161817; font-size: 12px; }
+.dashboardActions button.primary { background: var(--paper); color: #111; border-color: var(--paper); }
+.dashboardActions button.danger { color: #f0c6bb; border-color: #8b554a; }
+.dashboardActions button:disabled { opacity: .4; cursor: default; }
+.dashboardTelemetry { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 0; }
+.dashboardTelemetry > div { padding: 16px; border: 1px solid var(--line-soft); border-radius: 4px; }
+.dashboardTelemetry dt { color: #9b978d; font-size: 11px; }
+.dashboardTelemetry dd { margin: 8px 0 3px; font-size: 1.55rem; font-weight: 450; font-variant-numeric: tabular-nums; }
+.dashboardTelemetry small { color: #8e8a82; font-size: 10px; }
+.dashboardTelemetry dd.word { font-size: 1.15rem; }
+.dashboardList { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.dashboardList li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line-soft); color: #b4b0a7; font-size: 12px; }
+.dashboardList strong { color: #e3e0d8; font-weight: 450; }
+.dashboardMuted { color: #969188; font-size: 12px; line-height: 1.7; }
+.dashboardNotice { padding: 14px 16px; border-left: 2px solid #8a877e; background: #141514; color: #b8b4aa; font-size: 12px; line-height: 1.7; }
+.dashboardNotice.error { border-color: #b37b6e; color: #e6b9af; }
+.dashboardEventLog { max-height: 260px; overflow: auto; }
+.dashboardEventLog li { justify-content: flex-start; font: 11px/1.6 var(--mono); }
+.dashboardMission { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.dashboardMission h3 { margin: 0 0 7px; font-size: 16px; font-weight: 500; }
+.dashboardMission p { margin: 0; max-width: 660px; }
+.dashboardMissionSteps { display: flex; gap: 6px; margin: 20px 0 0; padding: 0; list-style: none; }
+.dashboardMissionSteps li { flex: 1; padding-top: 10px; border-top: 2px solid #333632; color: #8e8a81; font-size: 10px; }
+.dashboardMissionSteps li.active { border-color: #9bd4bd; color: #d4e5dc; }
+.dashboardVisionCard .cameraPanel { margin: 0; border: 0; background: transparent; }
+.dashboardVisionCard .paneHead { display: none; }
+.dashboardVisionCard .cameraTools { margin-top: 0; }
+.dashboardVisionCard .cameraView { min-height: 360px; aspect-ratio: 16/10; }
+.dashboardVisionCard .cameraDetections { min-height: 58px; }
+.dashboardSensorRows { display: grid; gap: 12px; }
+.dashboardSensorRow { display: grid; grid-template-columns: 82px minmax(0,1fr) 70px; align-items: center; gap: 12px; font-size: 11px; }
+.dashboardSensorRow span:first-child { color: #a9a59c; }
+.dashboardSensorRow strong { text-align: right; font-weight: 450; font-variant-numeric: tabular-nums; }
+.dashboardSensorRow meter { width: 100%; height: 5px; accent-color: #a2c9bb; }
+.dashboardPower { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.dashboardPower strong { display: block; margin: 8px 0; font-size: 1.8rem; font-weight: 450; }
+.dashboardPower meter { width: 100%; accent-color: #a2c9bb; }
+.dashboardSafety { margin-top: 20px; }
+.route-demo .dashboardShell { padding-top: 100px; }
+@media (min-width: 1100px) { .dashboardOverview .dashboardMapCard { grid-column: span 8; } .dashboardOverview .dashboardVisionCard { grid-column: span 4; } .dashboardOverview .dashboardVisionCard .cameraView { min-height: 280px; } .dashboardOverview .dashboardStatusCard { grid-column: span 4; } }
+@media (max-width: 900px) { .dashboardSummary { grid-template-columns: repeat(3,minmax(0,1fr)); } .dashboardVisionCard, .dashboardStatusCard, .dashboardHalf { grid-column: 1/-1; } .dashboardConnection { grid-template-columns: 1fr 1fr; } .dashboardConnection label:first-child { grid-column: 1/-1; } }
+@media (max-width: 600px) { .dashboardShell { padding-top: 92px; } .dashboardTop { align-items: flex-start; flex-direction: column; } .dashboardTop h1 { font-size: 2.6rem; } .dashboardToolbar { align-items: stretch; flex-direction: column; } .dashboardToolbar .sourceBox { width: 100%; } .dashboardSummary { grid-template-columns: repeat(2,minmax(0,1fr)); } .dashboardMetric:last-child { grid-column: 1/-1; } .dashboardCard { padding: 17px; } .dashboardConnection { grid-template-columns: 1fr; } .dashboardConnection label:first-child { grid-column: auto; } .dashboardTelemetry { grid-template-columns: repeat(2,minmax(0,1fr)); } .dashboardMission { align-items: flex-start; flex-direction: column; } .dashboardMissionSteps { flex-direction: column; } .dashboardSensorRow { grid-template-columns: 70px minmax(0,1fr) 62px; } .dashboardVisionCard .cameraView { min-height: 220px; } }
