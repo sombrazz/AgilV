@@ -1,0 +1,5 @@
+# O GitHub Linguist ignora diretórios chamados "site/" e "docs/" por padrão (documentation.yml).
+# Estas regras garantem que o código-fonte do site Next.js / TypeScript / CSS / Three.js
+# seja contabilizado corretamente na barra "Languages" do GitHub.
+site/** linguist-documentation=false linguist-vendored=false linguist-generated=false
+site/package-lock.json linguist-generated=true
