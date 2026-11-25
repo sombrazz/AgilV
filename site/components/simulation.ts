@@ -17,10 +17,16 @@ export type Range = {
   estado: string;
   idade_s?: number | null;
 };
+export type ImuData = {
+  acel_g: [number, number, number];
+  giro_graus_s: [number, number, number];
+  temperatura_c?: number | null;
+};
 export type Frame = {
   us: Record<"frente" | "esquerda" | "direita", Range>;
   ticks: number;
   gyro: number;
+  imu?: ImuData | null;
   pose: [number, number, number] | null;
   mode: Mode;
   busy: boolean;
@@ -71,6 +77,9 @@ export class Simulation {
   walls = new Set<string>();
   visited = new Set(["0,0"]);
   scanned = new Set<string>();
+  private stepCount = 0;
+  private linearImpulse = 0;
+  private turnImpulse = 0;
   constructor() {
     this.scan();
   }
@@ -104,6 +113,7 @@ export class Simulation {
     const p = step(this.pos, dirs[(this.heading + (sign < 0 ? 2 : 0)) % 4]);
     if (wall(p) || (!this.holding && key(p) === key(this.target))) {
       this.message = "blocked";
+      this.linearImpulse = -sign * 0.14;
       return;
     }
     this.pos = p;
@@ -111,6 +121,8 @@ export class Simulation {
     this.path.push(p);
     this.ticks += 12;
     this.power = sign < 0 ? [-35, -35] : [35, 35];
+    this.linearImpulse = sign * 0.24;
+    this.turnImpulse = 0;
     if (this.path.length > 1600) this.path.shift();
     this.scan();
   }
@@ -118,6 +130,8 @@ export class Simulation {
     this.heading = (this.heading + sign + 4) % 4;
     this.gyro = 90 * sign;
     this.power = sign < 0 ? [35, -35] : [-35, 35];
+    this.turnImpulse = sign;
+    this.linearImpulse = 0;
     this.scan();
   }
   orient(to: Cell) {
@@ -153,8 +167,13 @@ export class Simulation {
     return null;
   }
   tick() {
+    this.stepCount += 1;
     this.gyro = 0;
     this.power = [0, 0];
+    this.linearImpulse *= 0.32;
+    this.turnImpulse *= 0.25;
+    if (Math.abs(this.linearImpulse) < 0.01) this.linearImpulse = 0;
+    if (Math.abs(this.turnImpulse) < 0.02) this.turnImpulse = 0;
     if (this.mode !== "missao" || this.phase !== "explorando") return;
     const here = key(this.pos);
     if (!this.scanned.has(here)) {
@@ -171,9 +190,12 @@ export class Simulation {
     if (this.orient(dest)) this.move(1);
   }
   command(cmd: string) {
+    this.stepCount += 1;
     this.message = "";
     this.gyro = 0;
     this.power = [0, 0];
+    this.linearImpulse = 0;
+    this.turnImpulse = 0;
     if (cmd === "manual" || cmd === "missao") {
       this.mode = cmd as Mode;
       this.phase = "idle";
@@ -214,21 +236,56 @@ export class Simulation {
       }
       this.claw = "fechada";
     }
-    if (cmd === "abrir") {
+    if (cmd === "abrir" || cmd === "soltar") {
       if (this.holding) this.target = [...this.pos];
       this.holding = false;
       this.claw = "aberta";
     }
+  }
+  private simulatedImu(): ImuData {
+    // Deterministic gentle MEMS micro-ripple + chassis inertia during track actuation
+    const t = this.stepCount * 0.72;
+    const moving = this.power[0] !== 0 || this.power[1] !== 0;
+    const vib = moving ? 0.022 : 0.005;
+    const ax = Number(
+      (this.linearImpulse + Math.sin(t * 1.7) * vib).toFixed(3),
+    );
+    const ay = Number(
+      (this.turnImpulse * 0.14 + Math.cos(t * 2.1) * vib).toFixed(3),
+    );
+    const az = Number(
+      (
+        Math.sqrt(Math.max(0.85, 1 - ax * ax - ay * ay)) +
+        Math.sin(t * 3.1) * (vib * 0.6)
+      ).toFixed(3),
+    );
+    const gx = Number(
+      (this.turnImpulse * 4.5 + Math.cos(t * 1.9) * (moving ? 1.4 : 0.25)).toFixed(2),
+    );
+    const gy = Number(
+      (-this.linearImpulse * 14 + Math.sin(t * 2.3) * (moving ? 1.6 : 0.25)).toFixed(2),
+    );
+    const gz = Number(
+      (this.gyro + Math.sin(t * 1.3) * (moving ? 1.1 : 0.18)).toFixed(2),
+    );
+    const temp = Number((31.2 + Math.sin(t * 0.2) * 0.4 + (moving ? 0.6 : 0)).toFixed(1));
+    return {
+      acel_g: [ax, ay, az],
+      giro_graus_s: [gx, gy, gz],
+      temperatura_c: temp,
+    };
   }
   frame(): Frame {
     const [frente, esquerda, direita] = this.scan().map((cm) => ({
       cm,
       estado: cm === null ? "fora de alcance" : "ok",
     }));
+    const imu = this.simulatedImu();
     return {
       us: { frente, esquerda, direita },
       ticks: this.ticks,
       gyro: this.gyro,
+      imu,
       pose: [this.pos[0] * 15, this.pos[1] * 15, this.heading * 90],
       mode: this.mode,
       busy: false,

@@ -1,18 +1,19 @@
 "use client";
 import { useState } from "react";
 import dynamic from "next/dynamic";
+import { motion } from "framer-motion";
 import type { Cell, Frame, Lang } from "./simulation";
 
 const Map3D = dynamic(() => import("./Map3D"), {
   ssr: false,
   loading: () => (
     <div className="arena3d arenaView3d arenaViewLoading" role="status">
-      3D…
+      3D CAD…
     </div>
   ),
 });
 
-type ViewMode = "2d" | "3d" | "split";
+type ViewMode = "3d" | "2d" | "split";
 type CubeFrame = Frame & { cube_source?: string | null };
 type ArenaProps = {
   data: Frame | null;
@@ -32,8 +33,8 @@ type Map2DProps = {
   defineGrid?: boolean;
 };
 
-const WIDTH = 640;
-const HEIGHT = 400;
+const WIDTH = 680;
+const HEIGHT = 420;
 const GRID_ID = "agilv-arena-grid";
 const EMPTY_LABEL = "";
 
@@ -42,7 +43,14 @@ function cellKey([x, y]: Cell) {
 }
 
 function polygonPoints(points: Cell[]) {
-  return points.map((point) => point.join(",")).join(" ");
+  return points.map((point) => point.map((v) => v.toFixed(1)).join(",")).join(" ");
+}
+
+function beamColor(cm: number | null, ok: boolean) {
+  if (!ok || cm == null) return "rgba(121, 222, 201, 0.16)";
+  if (cm <= 18) return "#e68875";
+  if (cm <= 45) return "#f0c875";
+  return "#79dec9";
 }
 
 function IsoPrism({
@@ -134,8 +142,8 @@ function Arena2D({
   const rawHeight = Math.max(rawBounds.maxY - rawBounds.minY, 4);
   const scale = Math.min(
     54,
-    (WIDTH - 64) / rawWidth,
-    (HEIGHT - 64 - (isometric ? 18 : 0)) / rawHeight,
+    (WIDTH - 68) / rawWidth,
+    (HEIGHT - 68 - (isometric ? 18 : 0)) / rawHeight,
   );
   const middleX = (rawBounds.minX + rawBounds.maxX) / 2;
   const middleY = (rawBounds.minY + rawBounds.maxY) / 2;
@@ -147,7 +155,7 @@ function Arena2D({
       HEIGHT / 2 + (point[1] - middleY) * scale + (isometric ? 8 : 0),
     ];
   };
-  const tile = ([x, y]: Cell, size = 0.96): Cell[] => {
+  const tile = ([x, y]: Cell, size = 0.94): Cell[] => {
     const half = size / 2;
     return [
       xy(x - half, y - half),
@@ -175,6 +183,8 @@ function Arena2D({
     }
   }
   const origin = xy(0, 0);
+  const originXTip = xy(1.15, 0);
+  const originYTip = xy(0, 1.15);
   const heading = ((pose?.[2] ?? 0) * Math.PI) / 180;
   const robotPoint = (forward: number, side: number): Cell =>
     xy(
@@ -184,6 +194,36 @@ function Arena2D({
   const sortedWalls = data
     ? [...data.walls].sort((a, b) => b[0] + b[1] - (a[0] + a[1]))
     : [];
+
+  const sonarCones =
+    !isometric && data && pose
+      ? (
+          [
+            ["frente", 0, data.claw === "fechada"],
+            ["esquerda", Math.PI / 2, false],
+            ["direita", -Math.PI / 2, false],
+          ] as const
+        ).map(([side, offset, occluded]) => {
+          const reading = data.us[side];
+          const ok = !occluded && reading.estado === "ok" && reading.cm != null;
+          const distCells = ok ? Math.min(reading.cm!, 150) / 15 : occluded ? 0.3 : 3.2;
+          const ang = heading + offset;
+          const spread = 0.23;
+          const rx = pose[0] / 15;
+          const ry = pose[1] / 15;
+          const p0 = xy(rx, ry);
+          const p1 = xy(rx + distCells * Math.cos(ang - spread), ry + distCells * Math.sin(ang - spread));
+          const p2 = xy(rx + distCells * Math.cos(ang + spread), ry + distCells * Math.sin(ang + spread));
+          return {
+            side,
+            ok,
+            color: beamColor(reading.cm, ok),
+            poly: polygonPoints([p0, p1, p2]),
+            edge: polygonPoints([p1, p2]),
+          };
+        })
+      : [];
+
   const description = !data
     ? en
       ? "No telemetry frame. No robot pose or arena cells are inferred."
@@ -222,7 +262,7 @@ function Arena2D({
             <path
               d={`M${scale} 0H0V${scale}`}
               fill="none"
-              stroke="#28342f"
+              stroke="#1d2a25"
               strokeWidth="0.7"
             />
           </pattern>
@@ -247,7 +287,7 @@ function Arena2D({
               isometric ? (
                 <IsoPrism
                   key={cellKey(cell)}
-                  base={tile(cell, 0.94)}
+                  base={tile(cell, 0.92)}
                   lift={wallLift}
                   prefix="arena2Wall"
                 />
@@ -255,11 +295,34 @@ function Arena2D({
                 <polygon
                   className="arena2WallTop"
                   key={cellKey(cell)}
-                  points={polygonPoints(tile(cell, 0.94))}
+                  points={polygonPoints(tile(cell, 0.9))}
                 />
               ),
             )}
           </g>
+          {/* Ultrasonic live beam cones in 2D top view */}
+          {sonarCones.length > 0 && (
+            <g aria-hidden="true">
+              {sonarCones.map((cone) => (
+                <g key={cone.side}>
+                  <polygon
+                    points={cone.poly}
+                    fill={cone.color}
+                    fillOpacity={cone.ok ? 0.14 : 0.04}
+                  />
+                  {cone.ok && (
+                    <polyline
+                      points={cone.edge}
+                      fill="none"
+                      stroke={cone.color}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  )}
+                </g>
+              ))}
+            </g>
+          )}
           {trail && data.path.length > 1 && (
             <polyline
               className="arena2Trail"
@@ -267,11 +330,10 @@ function Arena2D({
             />
           )}
           <g className="arena2Origin">
-            <circle cx={origin[0]} cy={origin[1]} r="6" />
-            <path
-              d={`M${origin[0] - 9},${origin[1]}H${origin[0] + 9}M${origin[0]},${origin[1] - 9}V${origin[1] + 9}`}
-            />
-            <text x={origin[0] + 11} y={origin[1] + 19}>
+            <line x1={origin[0]} y1={origin[1]} x2={originXTip[0]} y2={originXTip[1]} stroke="#e68875" strokeWidth="1.2" opacity="0.7" />
+            <line x1={origin[0]} y1={origin[1]} x2={originYTip[0]} y2={originYTip[1]} stroke="#79dec9" strokeWidth="1.2" opacity="0.7" />
+            <circle cx={origin[0]} cy={origin[1]} r="5.5" />
+            <text x={origin[0] + 10} y={origin[1] + 18}>
               {en ? "Origin (0,0)" : "Origem (0,0)"}
             </text>
           </g>
@@ -281,7 +343,7 @@ function Arena2D({
         <g className="arena2Cube">
           {isometric ? (
             <IsoPrism
-              base={tile(cube, 0.8)}
+              base={tile(cube, 0.78)}
               lift={wallLift * 0.8}
               prefix="arena2Cube"
               estimated={cubeEstimated}
@@ -289,7 +351,7 @@ function Arena2D({
           ) : (
             <polygon
               className={`arena2CubeTop${cubeEstimated ? " arena2Estimated" : ""}`}
-              points={polygonPoints(tile(cube, 0.8))}
+              points={polygonPoints(tile(cube, 0.78))}
             />
           )}
           <text
@@ -307,11 +369,20 @@ function Arena2D({
           <title>
             {en ? "Robot heading" : "Orientação do robô"}: {pose[2]}°
           </title>
+          <circle
+            cx={robotPoint(0, 0)[0]}
+            cy={robotPoint(0, 0)[1]}
+            r={Math.max(10, scale * 0.56)}
+            fill="none"
+            stroke="rgba(121, 222, 201, 0.25)"
+            strokeWidth="1"
+            strokeDasharray="3 3"
+          />
           <polygon
             points={polygonPoints([
               robotPoint(0.62, 0),
               robotPoint(-0.38, 0.36),
-              robotPoint(-0.23, 0),
+              robotPoint(-0.22, 0),
               robotPoint(-0.38, -0.36),
             ])}
           />
@@ -347,64 +418,82 @@ function Arena2D({
 
 const ARENA_STYLES = `
 .arena2{--arena2-accent:#79dec9;--arena2-cube:#f0c875;min-width:0;container-type:inline-size;color:#d8ded9}
-.arena2Head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0 12px}
-.arena2Head h2{margin:0;font-size:1rem;font-weight:550;letter-spacing:-.025em}
-.arena2Status{display:flex;align-items:center;gap:7px;margin:5px 0 0;color:#9aa69f;font:10px/1.5 var(--mono)}
-.arena2StatusDot{width:7px;height:7px;flex:none;border-radius:50%;background:#666e69}
-.arena2StatusDot[data-ready="true"]{background:var(--arena2-accent)}
-.arena2Modes{flex:none}
-.arena2Modes button{min-width:48px;min-height:44px;padding:8px 13px;font-size:11px}
-.arena2 button:focus-visible{outline:2px solid var(--arena2-accent);outline-offset:2px}
-.arena2Readout{display:flex;flex-wrap:wrap;gap:5px 18px;padding:0 0 10px;color:#a3aea7;font:10px/1.55 var(--mono)}
-.arena2Sensors{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-.arena2Sensor{padding:5px 8px;border:1px solid #29332e;border-radius:4px;background:#101512;color:#bdc7c0;font:10px/1.4 var(--mono)}
+.arena2Head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 0 14px}
+.arena2Head h2{margin:0;font-size:15px;font-weight:500;letter-spacing:-.025em;color:#ece8df}
+.arena2Status{display:flex;align-items:center;gap:8px;margin:4px 0 0;color:#8e9993;font:10px/1.4 var(--mono);letter-spacing:.04em}
+.arena2StatusDot{width:6px;height:6px;flex:none;border-radius:50%;background:#59615c}
+.arena2StatusDot[data-ready="true"]{background:var(--arena2-accent);box-shadow:0 0 8px rgba(121,222,201,.55)}
+.arena2Modes{position:relative;display:inline-flex;padding:3px;border:1px solid rgba(236,232,223,.12);border-radius:999px;background:#090b0a}
+.arena2Modes button{position:relative;z-index:1;min-width:46px;min-height:32px;padding:6px 13px;border-radius:999px;color:#939c97;font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;transition:color .2s ease}
+.arena2Modes button[aria-pressed="true"]{color:#0b0d0c}
+.arena2ModesPill{position:absolute;inset:0;z-index:-1;border-radius:999px;background:#ece8df}
+.arena2 button:focus-visible{outline:1.5px solid var(--arena2-accent);outline-offset:2px}
+.arena2Readout{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:0 0 12px;color:#99a39d;font:10px/1.5 var(--mono);letter-spacing:.03em}
+.arena2ReadoutChip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid rgba(236,232,223,.09);border-radius:4px;background:rgba(255,255,255,.02);color:#d2d8d4}
+.arena2ReadoutChip b{color:#ece8df;font-weight:500}
 .arena2Split,.arena2Views{min-width:0}
 .arena2Split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .arena2Pane,.arenaView{min-width:0}
-.arena2PaneLabel,.arenaViewLabel{display:flex;align-items:center;min-height:26px;color:#89958e;font:9px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase}
-.arena2Map{display:block;width:100%;height:clamp(280px,52vh,520px);min-height:240px;background:#0b100e}
-.arena2Split .arena2Map{height:clamp(250px,40vh,410px)}
-.arena2Background{fill:#0b100e}
-.arena2IsoGrid{fill:none;stroke:#28342f;stroke-width:.7}
-.arena2Free{fill:#1d2a25;stroke:#3c5148;stroke-width:.65}
-.arena2WallTop{fill:#7f8982;stroke:#aab3ac;stroke-width:.7}
-.arena2WallSide{fill:#49534d;stroke:#77827a;stroke-width:.45}
-.arena2WallSide1{fill:#59645d}
-.arena2Trail{fill:none;stroke:var(--arena2-accent);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:5 4}
-.arena2Origin circle{fill:#0b100e;stroke:#e4e9e5;stroke-width:1.4}
-.arena2Origin path{fill:none;stroke:#e4e9e5;stroke-width:1}
-.arena2Origin text{fill:#c5cec8;font:10px var(--mono);paint-order:stroke;stroke:#0b100e;stroke-width:3px}
-.arena2CubeTop{fill:rgba(240,200,117,.3);stroke:var(--arena2-cube);stroke-width:2}
+.arenaViewBar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-height:32px;margin-bottom:6px}
+.arena2PaneLabel,.arenaViewLabel{display:flex;align-items:center;gap:6px;color:#828e88;font:9px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.map3dHudControls{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.map3dPillGroup{display:inline-flex;padding:2px;border:1px solid rgba(236,232,223,.11);border-radius:4px;background:#0a0d0c}
+.map3dPillGroup button{min-height:24px;padding:3px 8px;border-radius:3px;color:#8b9590;font:9px var(--mono);letter-spacing:.08em;transition:background .2s ease,color .2s ease}
+.map3dPillGroup button:hover{color:#ece8df}
+.map3dPillGroup button[aria-pressed="true"]{background:rgba(121,222,201,.16);color:#79dec9}
+.arena2Map{display:block;width:100%;height:clamp(320px,50vh,500px);min-height:260px;border:1px solid rgba(236,232,223,.1);border-radius:6px;background:#080c0b}
+.arena2Split .arena2Map{height:clamp(270px,42vh,420px)}
+.arena2Background{fill:#080c0b}
+.arena2IsoGrid{fill:none;stroke:#1f2c27;stroke-width:.7}
+.arena2Free{fill:#16241f;stroke:#2f473e;stroke-width:.65}
+.arena2WallTop{fill:#5a6963;stroke:#94a79f;stroke-width:.8}
+.arena2WallSide{fill:#333f3a;stroke:#5f6f68;stroke-width:.45}
+.arena2WallSide1{fill:#43504a}
+.arena2Trail{fill:none;stroke:var(--arena2-accent);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:5 4}
+.arena2Origin circle{fill:#080c0b;stroke:#ece8df;stroke-width:1.4}
+.arena2Origin text{fill:#c5cec8;font:9.5px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
+.arena2CubeTop{fill:rgba(240,200,117,.28);stroke:var(--arena2-cube);stroke-width:1.8}
 .arena2CubeSide{fill:#8b713d;stroke:#d9b969;stroke-width:.6}
 .arena2CubeSide1{fill:#aa8949}
 .arena2Estimated{stroke-dasharray:4 3}
-.arena2CubeLabel{fill:#f5d896;font:10px var(--mono);paint-order:stroke;stroke:#0b100e;stroke-width:3px}
-.arena2Robot polygon{fill:var(--arena2-accent);stroke:#07110e;stroke-width:1.4}
-.arena2Robot circle{fill:#f4fff9}
-.arena2Empty,.arena2NoPose{fill:#a9b5ae;font:12px var(--mono);paint-order:stroke;stroke:#0b100e;stroke-width:3px}
+.arena2CubeLabel{fill:#f5d896;font:9.5px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
+.arena2Robot polygon{fill:var(--arena2-accent);stroke:#06100d;stroke-width:1.3}
+.arena2Robot circle:last-child{fill:#f4fff9}
+.arena2Empty,.arena2NoPose{fill:#9aa69f;font:11.5px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
 .arena2NoPose{font-size:10px}
-.arena2Legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;margin:12px 0 0;color:#a0aba4;font:10px/1.4 var(--mono)}
+.arena2Legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px 15px;margin:12px 0 0;padding-top:11px;border-top:1px solid rgba(236,232,223,.075);color:#8f9993;font:9.5px/1.4 var(--mono);letter-spacing:.03em}
 .arena2Legend>span{display:inline-flex;align-items:center;gap:6px}
-.arena2Key{display:inline-block;width:11px;height:11px;flex:none;border:1px solid #66736b;background:#1d2a25}
-.arena2KeyWall{background:#7f8982;border-color:#aab3ac}
-.arena2KeyCube{background:rgba(240,200,117,.3);border-color:#f0c875}
-.arena2KeyOrigin{border-radius:50%;background:transparent;border-color:#e4e9e5}
-.arena2KeyRobot{width:0;height:0;border:6px solid transparent;border-left:10px solid var(--arena2-accent);border-right:0;background:transparent}
-.arena2KeyTrail{width:15px;height:0;border:0;border-top:2px dashed var(--arena2-accent);background:transparent}
-.arena2TrailButton{min-height:44px;min-width:44px;padding:8px 4px;color:#c1ccc5;text-decoration:underline;text-underline-offset:4px}
-.arena2Scale{margin-left:auto;color:#89948d;font:10px var(--mono)}
-.arena2Unknown{flex-basis:100%;margin:0;color:#7f8b84;font:10px/1.5 var(--mono)}
-.arenaView3d{position:relative;width:100%;height:clamp(280px,52vh,520px);min-height:240px;max-height:none;aspect-ratio:auto;background:#0b100e;overflow:hidden}
-.arena2Split .arenaView3d{height:clamp(250px,40vh,410px)}
-.arenaView3d>.arena2Map{height:100%;min-height:0}
-.arenaViewNote{margin:7px 0 0;color:#89958e;font:10px/1.55 var(--mono)}
-.arenaViewLoading{display:grid;place-items:center;color:#aab5ae;font:11px var(--mono)}
-.arenaViewEmpty{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#b2bdb6;font:11px var(--mono);text-align:center}
-@container (max-width:700px){.arena2Split{grid-template-columns:1fr}.arena2Head{align-items:flex-start;flex-direction:column}.arena2Modes{width:100%}.arena2Modes button{flex:1}.arena2Scale{margin-left:0}.arena2Map,.arenaView3d{height:300px}.arena2Split .arena2Map,.arena2Split .arenaView3d{height:270px}}
+.arena2Key{display:inline-block;width:10px;height:10px;flex:none;border:1px solid #3c544b;border-radius:1.5px;background:#16241f}
+.arena2KeyWall{background:#5a6963;border-color:#94a79f}
+.arena2KeyCube{background:rgba(240,200,117,.28);border-color:#f0c875}
+.arena2KeyOrigin{border-radius:50%;background:transparent;border-color:#ece8df}
+.arena2KeyRobot{width:0;height:0;border:5px solid transparent;border-left:9px solid var(--arena2-accent);border-right:0;background:transparent}
+.arena2KeyTrail{width:14px;height:0;border:0;border-top:2px dashed var(--arena2-accent);background:transparent}
+.arena2TrailButton{min-height:28px;padding:4px 8px;border:1px solid rgba(236,232,223,.12);border-radius:4px;color:#c5cfc9;font:9.5px var(--mono);transition:border-color .2s ease,color .2s ease}
+.arena2TrailButton:hover{border-color:rgba(121,222,201,.45);color:#fff}
+.arena2Scale{margin-left:auto;color:#7a857f;font:9.5px var(--mono)}
+.arenaView3d{position:relative;isolation:isolate;z-index:1;width:100%;height:clamp(320px,50vh,500px);min-height:260px;max-height:none;aspect-ratio:auto;border:1px solid rgba(236,232,223,.11);border-radius:6px;background:radial-gradient(ellipse at 50% 42%,#0e1613 0%,#080c0b 74%);overflow:hidden}
+.arena2Split .arenaView3d{height:clamp(270px,42vh,420px)}
+.arenaView3d>.arena2Map{height:100%;min-height:0;border:0}
+.arenaViewNote{margin:8px 0 0;color:#76817b;font:9.5px/1.55 var(--mono)}
+.arenaViewLoading{display:grid;place-items:center;color:#99a69f;font:10.5px var(--mono);letter-spacing:.12em}
+.arenaViewEmpty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;pointer-events:none;color:#a8b4ad;font:11px var(--mono);text-align:center}
+.map3dLabelLayer{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
+.map3dProjectedLabel{position:absolute;top:0;left:0;opacity:0;will-change:transform}
+.arenaViewOriginLabel,.arenaViewCubeLabel{padding:3px 7px;border:1px solid rgba(236,232,223,.16);border-radius:3px;background:rgba(8,12,11,.82);backdrop-filter:blur(6px);color:#dcd8cf;font:8.5px var(--mono);letter-spacing:.09em;white-space:nowrap}
+.arenaViewCubeLabel{border-color:rgba(240,200,117,.45);color:#f5d896}
+.map3dCornerTelemetry{position:absolute;left:12px;bottom:12px;z-index:4;display:flex;gap:10px;padding:5px 9px;border:1px solid rgba(236,232,223,.1);border-radius:4px;background:rgba(8,12,11,.74);backdrop-filter:blur(8px);color:#85918b;font:9px var(--mono);letter-spacing:.08em;pointer-events:none}
+.map3dCornerTelemetry b{color:#ece8df;font-weight:500}
+.hudReticle{position:absolute;z-index:3;width:10px;height:10px;pointer-events:none;border-color:rgba(121,222,201,.36);border-style:solid;border-width:0}
+.hudReticle.tl{top:8px;left:8px;border-top-width:1px;border-left-width:1px}
+.hudReticle.tr{top:8px;right:8px;border-top-width:1px;border-right-width:1px}
+.hudReticle.bl{bottom:8px;left:8px;border-bottom-width:1px;border-left-width:1px}
+.hudReticle.br{bottom:8px;right:8px;border-bottom-width:1px;border-right-width:1px}
+@container (max-width:700px){.arena2Split{grid-template-columns:1fr}.arena2Head{align-items:flex-start;flex-direction:column}.arena2Modes{width:100%}.arena2Modes button{flex:1}.arena2Scale{margin-left:0}.arena2Map,.arenaView3d{height:310px}.arena2Split .arena2Map,.arena2Split .arenaView3d{height:270px}}
 `;
 
 export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedProp }: ArenaProps) {
-  const [view, setView] = useState<ViewMode>("2d");
+  const [view, setView] = useState<ViewMode>("3d");
   const [trail, setTrail] = useState(true);
   const en = lang === "en";
   const tr = (pt: string, eng: string) => (en ? eng : pt);
@@ -459,21 +548,21 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
       <style>{ARENA_STYLES}</style>
       <div className="arena2Head">
         <div>
-          <h2>{tr("Mapa de telemetria · 2D / 3D", "Telemetry map · 2D / 3D")}</h2>
+          <h2>{tr("Mapa tático espacial · 3D / 2D", "Spatial tactical map · 3D / 2D")}</h2>
           <p className="arena2Status" role="status" aria-live="polite">
             <span className="arena2StatusDot" data-ready={!!data} aria-hidden="true" />
             {data
               ? pose
-                ? tr("Frame disponível · pose calibrada", "Frame available · calibrated pose")
-                : tr("Frame disponível · pose indisponível", "Frame available · pose unavailable")
+                ? tr("Telemetria ativa · pose sincronizada", "Active telemetry · synchronized pose")
+                : tr("Telemetria ativa · pose indisponível", "Active telemetry · pose unavailable")
               : tr("Sem frame de telemetria", "No telemetry frame")}
           </p>
         </div>
-        <div className="segment arena2Modes" role="group" aria-label={tr("Visualização", "Visualization")}>
+        <div className="arena2Modes" role="group" aria-label={tr("Visualização", "Visualization")}>
           {(
             [
-              ["2d", "2D"],
               ["3d", "3D"],
+              ["2d", "2D"],
               ["split", tr("Dividido", "Split")],
             ] as const
           ).map(([mode, label]) => (
@@ -483,56 +572,38 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
               aria-pressed={view === mode}
               onClick={() => setView(mode)}
             >
+              {view === mode && (
+                <motion.span
+                  layoutId="arena-view-pill"
+                  className="arena2ModesPill"
+                  transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                />
+              )}
               {label}
             </button>
           ))}
         </div>
       </div>
+
       <div className="arena2Readout">
-        <span>
+        <span className="arena2ReadoutChip">
           {pose
-            ? `X ${number(pose[0])} cm · Y ${number(pose[1])} cm · θ ${number(pose[2])}°`
+            ? <>POSE <b>X {number(pose[0])} · Y {number(pose[1])} cm · θ {number(pose[2])}°</b></>
             : tr("Pose indisponível", "Pose unavailable")}
         </span>
         {data && (
-          <span>
-            {modeLabels[data.mode]} · {tr("Garra", "Claw")}: {data.claw === "aberta" ? tr("aberta", "open") : data.claw === "fechada" ? tr("fechada", "closed") : data.claw} · {tr("Fase", "Phase")}: {phaseLabels[data.phase ?? ""] ?? data.phase ?? "—"}
+          <span className="arena2ReadoutChip">
+            <b>{modeLabels[data.mode]}</b> · {phaseLabels[data.phase ?? ""] ?? data.phase ?? "—"}
           </span>
         )}
         {selectedCube && (
-          <span>
-            {resolvedCubeLabel}: X {number(selectedCube[0] * 15)} cm · Y {number(selectedCube[1] * 15)} cm
+          <span className="arena2ReadoutChip">
+            {resolvedCubeLabel}: <b>X {number(selectedCube[0] * 15)} · Y {number(selectedCube[1] * 15)} cm</b>
           </span>
         )}
       </div>
-      {data && (
-        <div className="arena2Sensors" aria-label={tr("Sensores ultrassônicos", "Ultrasonic sensors")}>
-          {(
-            [
-              ["frente", tr("F", "F")],
-              ["esquerda", tr("E", "L")],
-              ["direita", tr("D", "R")],
-            ] as const
-          ).map(([side, shortLabel]) => {
-            const reading = data.us[side];
-            const age = reading.idade_s == null ? "" : ` · ${number(reading.idade_s)} s`;
-            const status = `${side}: ${reading.cm == null ? "—" : `${number(reading.cm)} cm`} · ${reading.estado}${age}`;
-            return (
-              <span className="arena2Sensor" key={side} title={status} aria-label={status}>
-                {shortLabel} {reading.cm == null ? "—" : `${number(reading.cm)} cm`}
-                {reading.idade_s != null ? ` · ${number(reading.idade_s)} s` : ""}
-              </span>
-            );
-          })}
-        </div>
-      )}
+
       <div className={view === "split" ? "arena2Split" : "arena2Views"}>
-        {(view === "2d" || view === "split") && (
-          <div className="arena2Pane">
-            <div className="arena2PaneLabel">2D · {tr("planta", "top view")}</div>
-            {map2D()}
-          </div>
-        )}
         {(view === "3d" || view === "split") && (
           <Map3D
             data={data}
@@ -544,29 +615,32 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
             fallback={map2D(true, view === "3d")}
           />
         )}
+        {(view === "2d" || view === "split") && (
+          <div className="arena2Pane">
+            <div className="arenaViewBar">
+              <div className="arena2PaneLabel">2D · {tr("planta ortogonal", "orthogonal top view")}</div>
+            </div>
+            {map2D()}
+          </div>
+        )}
       </div>
+
       <div className="arena2Legend" aria-label={tr("Legenda do mapa", "Map legend")}>
-        <span><i className="arena2Key" aria-hidden="true" />{tr("Livre observado", "Observed free")}</span>
-        <span><i className="arena2Key arena2KeyWall" aria-hidden="true" />{tr("Obstáculo observado", "Observed obstacle")}</span>
+        <span><i className="arena2Key" aria-hidden="true" />{tr("Livre", "Free")}</span>
+        <span><i className="arena2Key arena2KeyWall" aria-hidden="true" />{tr("Obstáculo", "Obstacle")}</span>
         <span><i className="arena2Key arena2KeyTrail" aria-hidden="true" />{tr("Trajeto", "Trail")}</span>
         <span><i className="arena2Key arena2KeyOrigin" aria-hidden="true" />{tr("Origem", "Origin")}</span>
-        <span><i className="arena2Key arena2KeyCube" aria-hidden="true" />{tr("Cubo observado/estimado", "Observed/estimated cube")}</span>
-        <span><i className="arena2Key arena2KeyRobot" aria-hidden="true" />{tr("Robô e orientação", "Robot and heading")}</span>
+        <span><i className="arena2Key arena2KeyCube" aria-hidden="true" />{tr("Alvo", "Target")}</span>
+        <span><i className="arena2Key arena2KeyRobot" aria-hidden="true" />{tr("AGV", "AGV")}</span>
         <button
           type="button"
           className="arena2TrailButton"
           aria-pressed={trail}
           onClick={() => setTrail((visible) => !visible)}
         >
-          {tr("Trajeto", "Trail")}: {trail ? tr("visível", "visible") : tr("oculto", "hidden")}
+          {tr("Trajeto", "Trail")}: {trail ? tr("ON", "ON") : tr("OFF", "OFF")}
         </button>
         <small className="arena2Scale">15 cm / {tr("célula", "cell")}</small>
-        <p className="arena2Unknown">
-          {tr(
-            "Somente ecos conhecidos viram obstáculos. Áreas não descobertas permanecem vazias.",
-            "Only known echoes become obstacles. Undiscovered areas remain empty.",
-          )}
-        </p>
       </div>
     </section>
   );
