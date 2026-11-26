@@ -1585,11 +1585,113 @@
   background: var(--d-inset);
 }
 
+.visionConfigBlock,
 .visionDetectionsBlock {
   padding: 12px;
   border: 1px solid var(--d-border);
   border-radius: 6px;
   background: var(--d-inset);
+}
+
+.visionConfigBlock {
+  display: grid;
+  gap: 11px;
+}
+
+.visionConfigHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.visionConfigHead .visionSubLabel {
+  margin-bottom: 0;
+}
+
+.visionCfgTag {
+  color: var(--d-mint);
+  font: 9px var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.visionCfgTag.isError {
+  color: var(--d-coral);
+}
+
+.visionSliderField {
+  display: grid;
+  gap: 6px;
+}
+
+.visionSliderTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 10px var(--mono);
+  color: var(--d-text-dim);
+}
+
+.visionSliderTop strong {
+  color: var(--d-mint);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.visionSliderField input[type="range"] {
+  width: 100%;
+  height: 4px;
+  padding: 0;
+  border: 0;
+  background: rgba(236, 232, 223, 0.14);
+  accent-color: var(--d-mint);
+  cursor: pointer;
+}
+
+.visionControlRow {
+  display: grid;
+  gap: 6px;
+}
+
+.visionControlRow > span {
+  color: var(--d-text-dim);
+  font: 10px var(--mono);
+}
+
+.visionPillGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.visionPillGroup button {
+  flex: 1 1 auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid rgba(236, 232, 223, 0.14);
+  border-radius: 4px;
+  background: #101412;
+  color: var(--d-text-soft);
+  font: 10px var(--mono);
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.visionPillGroup button:hover:not(:disabled) {
+  border-color: rgba(236, 232, 223, 0.32);
+  color: var(--ink);
+}
+
+.visionPillGroup button[aria-pressed="true"] {
+  border-color: rgba(121, 222, 201, 0.6);
+  background: rgba(121, 222, 201, 0.15);
+  color: var(--d-mint);
+}
+
+.visionCandidatesNote {
+  margin: 4px 0 0;
+  color: var(--d-amber);
+  font: 10.5px/1.45 var(--mono);
 }
 
 .visionSubLabel {

@@ -54,6 +54,15 @@ type VisionDetection = {
   classe_original?: string;
 };
 
+type VisionConfig = {
+  conf: number;
+  imgsz: number;
+  fps_deteccao: number;
+  fps_stream?: number;
+  flip: "none" | "180" | "h" | "v";
+  formas: string[];
+};
+
 type VisionState = {
   pronto?: boolean;
   erro?: string | null;
@@ -65,6 +74,17 @@ type VisionState = {
   fps_camera?: number;
   fps_deteccao?: number;
   deteccoes?: VisionDetection[];
+  candidatas?: VisionDetection[];
+  config?: VisionConfig;
+};
+
+const DEFAULT_VISION_CONFIG: VisionConfig = {
+  conf: 0.9,
+  imgsz: 416,
+  fps_deteccao: 8,
+  fps_stream: 15,
+  flip: "none",
+  formas: ["cubo"],
 };
 
 const labels = {
@@ -152,7 +172,11 @@ export default function Dashboard({
   const [cameraNonce, setCameraNonce] = useState(0);
   const [visionState, setVisionState] = useState<VisionState | null>(null);
   const [visionError, setVisionError] = useState("");
+  const [visionConfig, setVisionConfig] = useState<VisionConfig>(DEFAULT_VISION_CONFIG);
+  const [visionCfgStatus, setVisionCfgStatus] = useState<"" | "saving" | "saved" | "error">("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const visionCfgSynced = useRef(false);
+  const visionCfgTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const sim = useRef<Simulation | null>(null);
   if (sim.current === null) {
@@ -212,11 +236,13 @@ export default function Dashboard({
   useEffect(() => {
     if (!prefsReady || !cameraOn || source !== "pi") {
       setVisionState(null);
+      visionCfgSynced.current = false;
       return;
     }
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     setVisionState(null);
+    visionCfgSynced.current = false;
     const abort = new AbortController();
     async function poll() {
       try {
@@ -234,8 +260,12 @@ export default function Dashboard({
         if (active) {
           const stale = state.idade_s != null && state.idade_s > 3;
           setVisionState(
-            stale ? { ...state, pronto: false, deteccoes: [] } : state,
+            stale ? { ...state, pronto: false, deteccoes: [], candidatas: [] } : state,
           );
+          if (state.config && !visionCfgSynced.current) {
+            visionCfgSynced.current = true;
+            setVisionConfig((prev) => ({ ...prev, ...state.config }));
+          }
           setVisionError(state.erro || (stale ? "stale" : ""));
         }
       } catch (e) {
@@ -256,6 +286,57 @@ export default function Dashboard({
       clearTimeout(timer);
     };
   }, [cameraOn, source, vision, prefsReady]);
+
+  const applyVisionConfig = useCallback(
+    (patch: Partial<VisionConfig>, debounceMs = 0) => {
+      let nextCfg: VisionConfig = DEFAULT_VISION_CONFIG;
+      setVisionConfig((prev) => {
+        nextCfg = { ...prev, ...patch };
+        return nextCfg;
+      });
+      visionCfgSynced.current = true;
+      if (visionCfgTimer.current) clearTimeout(visionCfgTimer.current);
+      if (source !== "pi") return;
+      const sendConfig = async () => {
+        setVisionCfgStatus("saving");
+        try {
+          const r = await fetch(
+            apiUrl(vision.trim() || "http://localhost:8090", "/config"),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(patch),
+              signal: AbortSignal.timeout(2500),
+            },
+          );
+          const payload = (await r.json().catch(() => null)) as {
+            ok?: boolean;
+            config?: VisionConfig;
+          } | null;
+          if (!r.ok || !payload?.ok) throw Error("config");
+          if (payload.config) {
+            setVisionConfig((prev) => ({ ...prev, ...payload.config }));
+          }
+          setVisionCfgStatus("saved");
+        } catch {
+          setVisionCfgStatus("error");
+        }
+      };
+      if (debounceMs > 0) {
+        visionCfgTimer.current = setTimeout(() => void sendConfig(), debounceMs);
+      } else {
+        void sendConfig();
+      }
+    },
+    [source, vision],
+  );
+
+  useEffect(
+    () => () => {
+      if (visionCfgTimer.current) clearTimeout(visionCfgTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (demo || !prefsReady || picked.current) return;
@@ -497,6 +578,9 @@ export default function Dashboard({
   const visionDetections = visionState?.pronto
     ? visionState.deteccoes ?? []
     : [];
+  const visionCandidates = visionState?.pronto
+    ? visionState.candidatas ?? []
+    : [];
   const cuboVisao = visionDetections.find(
     (item) =>
       [item.forma, item.classe_original].some((classe) =>
@@ -719,6 +803,141 @@ export default function Dashboard({
           </p>
         )}
 
+        <div className="visionConfigBlock">
+          <div className="visionConfigHead">
+            <span className="visionSubLabel">
+              {tr("Ajustes do YOLO (ao vivo)", "YOLO settings (live)")}
+            </span>
+            {visionCfgStatus && (
+              <small
+                className={`visionCfgTag${visionCfgStatus === "error" ? " isError" : ""}`}
+              >
+                {visionCfgStatus === "saving"
+                  ? tr("aplicando…", "applying…")
+                  : visionCfgStatus === "saved"
+                    ? tr("aplicado", "applied")
+                    : tr("servidor offline", "server offline")}
+              </small>
+            )}
+          </div>
+
+          <label className="visionSliderField">
+            <div className="visionSliderTop">
+              <span>{tr("Confiança mínima", "Min confidence")}</span>
+              <strong>{Math.round(visionConfig.conf * 100)}%</strong>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={99}
+              step={1}
+              disabled={!real}
+              value={Math.round(visionConfig.conf * 100)}
+              onChange={(e) =>
+                applyVisionConfig({ conf: Number(e.target.value) / 100 }, 150)
+              }
+            />
+          </label>
+
+          <div className="visionControlRow">
+            <span>{tr("Formas detectadas", "Detected shapes")}</span>
+            <div className="visionPillGroup" role="group">
+              {(
+                [
+                  ["cubo", tr("Cubo", "Cube")],
+                  ["esfera", tr("Esfera", "Sphere")],
+                  ["cilindro", tr("Cilindro", "Cylinder")],
+                ] as const
+              ).map(([shape, label]) => {
+                const active = visionConfig.formas.includes(shape);
+                return (
+                  <button
+                    key={shape}
+                    type="button"
+                    disabled={!real}
+                    aria-pressed={active}
+                    onClick={() => {
+                      const next = active
+                        ? visionConfig.formas.filter((item) => item !== shape)
+                        : [...visionConfig.formas, shape];
+                      if (!next.length) return;
+                      applyVisionConfig({ formas: next });
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="visionControlRow">
+            <span>{tr("Resolução (imgsz)", "Resolution (imgsz)")}</span>
+            <div className="visionPillGroup" role="group">
+              {[320, 416, 640].map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  disabled={!real}
+                  aria-pressed={visionConfig.imgsz === sz}
+                  onClick={() => applyVisionConfig({ imgsz: sz })}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="visionControlRow">
+            <span>{tr("Limite YOLO", "YOLO cap")}</span>
+            <div className="visionPillGroup" role="group">
+              {(
+                [
+                  [3, "3 FPS"],
+                  [5, "5 FPS"],
+                  [8, "8 FPS"],
+                  [15, "15 FPS"],
+                  [0, tr("Livre", "Max")],
+                ] as const
+              ).map(([fps, label]) => (
+                <button
+                  key={fps}
+                  type="button"
+                  disabled={!real}
+                  aria-pressed={visionConfig.fps_deteccao === fps}
+                  onClick={() => applyVisionConfig({ fps_deteccao: fps })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="visionControlRow">
+            <span>{tr("Orientação", "Orientation")}</span>
+            <div className="visionPillGroup" role="group">
+              {(
+                [
+                  ["none", tr("Normal", "Normal")],
+                  ["180", "180°"],
+                  ["h", tr("Esp. H", "Flip H")],
+                  ["v", tr("Esp. V", "Flip V")],
+                ] as const
+              ).map(([modeFlip, label]) => (
+                <button
+                  key={modeFlip}
+                  type="button"
+                  disabled={!real}
+                  aria-pressed={visionConfig.flip === modeFlip}
+                  onClick={() => applyVisionConfig({ flip: modeFlip })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
         <div className="visionDetectionsBlock">
           <span className="visionSubLabel">
             {tr("Detecções 2D no quadro", "2D detections in frame")}
@@ -744,12 +963,22 @@ export default function Dashboard({
                 );
               })
             ) : (
-              <p className="visionEmptyNote">
-                {tr(
-                  "Nenhum objeto detectado no quadro atual.",
-                  "No object detected in current frame.",
+              <>
+                <p className="visionEmptyNote">
+                  {tr(
+                    "Nenhum objeto detectado no quadro atual.",
+                    "No object detected in current frame.",
+                  )}
+                </p>
+                {visionCandidates.length > 0 && (
+                  <p className="visionCandidatesNote">
+                    {tr("Abaixo do limiar:", "Below threshold:")}{" "}
+                    {visionCandidates
+                      .map((c) => `${c.forma} ${Math.round(c.confianca * 100)}%`)
+                      .join(" · ")}
+                  </p>
                 )}
-              </p>
+              </>
             )}
           </div>
           <p className="instrumentNote">
