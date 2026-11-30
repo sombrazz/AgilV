@@ -2,10 +2,12 @@
 
 import struct
 import time
+from collections import deque
 from dataclasses import dataclass
 from threading import Event, Lock, Thread
 
 from .configuracao import DIRECOES
+from .pulsos import GpioSeguro
 
 
 def distancias(ultrassons):
@@ -33,6 +35,10 @@ def abrir_gpio(recursos, chip):
         raise RuntimeError("Instale python3-lgpio no Raspberry Pi.") from exc
     handle = lgpio.gpiochip_open(chip)
     recursos.callback(lgpio.gpiochip_close, handle)
+    if isinstance(getattr(lgpio, "__file__", None), str):
+        gpio_seguro = GpioSeguro(lgpio)
+        recursos.callback(gpio_seguro.encerrar)
+        return gpio_seguro, handle
     return lgpio, handle
 
 
@@ -42,6 +48,16 @@ def parar_pwm(gpio, chip, pino):
 
 
 PWM_HZ = 500
+
+
+def _duty_pwm_seguro(potencia):
+    """Mantem duty cycle entre 6% e 94% (120-1880 us a 500 Hz) para evitar bad PWM micros no lgpio."""
+    bruto = abs(potencia) * 100
+    if bruto < 6.0:
+        return 6.0
+    if bruto > 94.0:
+        return 94.0
+    return bruto
 
 
 class PonteH:
@@ -56,6 +72,8 @@ class PonteH:
             -1 if cfg[f"inverter_{lado}"] else 1 for lado in ("esquerdo", "direito")
         )
         self.ultimas = {"esquerda": 0.0, "direita": 0.0}
+        self._continuo = False
+        self._estado_canais = [("off", 0.0), ("off", 0.0)]
         self.pinos_pwm = []
         for _, _, enable in self.canais:
             if enable is not None:
@@ -67,11 +85,10 @@ class PonteH:
             if enable is None:
                 self.pinos_pwm.extend((pino_a, pino_b))
 
-    def pulso(self, esquerda, direita, duracao):
+    def _acionar(self, esquerda, direita, ciclos):
         potencias = [0.0, 0.0]
         potencias[self.esquerdo] = esquerda * self.polaridade[0]
         potencias[1 - self.esquerdo] = direita * self.polaridade[1]
-        ciclos = max(1, int(duracao * PWM_HZ))
         self.parar()
         self.ultimas = {"esquerda": float(esquerda), "direita": float(direita)}
         try:
@@ -82,7 +99,89 @@ class PonteH:
                 if enable is not None:
                     self.gpio.gpio_write(self.chip, ativo, 1)
                     ativo = enable
-                self.gpio.tx_pwm(self.chip, ativo, PWM_HZ, abs(potencia) * 100, 0, ciclos)
+                if ciclos == 0 and abs(potencia) >= 0.985:
+                    self.gpio.gpio_write(self.chip, ativo, 1)
+                else:
+                    self.gpio.tx_pwm(self.chip, ativo, PWM_HZ, _duty_pwm_seguro(potencia), 0, ciclos)
+        except BaseException:
+            self.parar()
+            raise
+
+    def pulso(self, esquerda, direita, duracao):
+        ciclos = max(1, int(duracao * PWM_HZ))
+        self._acionar(esquerda, direita, ciclos)
+        self._continuo = False
+        self._estado_canais = [("off", 0.0), ("off", 0.0)]
+
+    def parar_canal(self, indice):
+        a, b, enable = self.canais[indice]
+        pinos_pwm = (a, b) if enable is None else (enable,)
+        ordem = (a, b) if enable is None else (enable, a, b)
+        falha = None
+        for pino in pinos_pwm:
+            try:
+                parar_pwm(self.gpio, self.chip, pino)
+            except Exception as exc:
+                falha = exc
+        for pino in ordem:
+            try:
+                self.gpio.gpio_write(self.chip, pino, 0)
+            except Exception as exc:
+                falha = exc
+        self._estado_canais[indice] = ("off", 0.0)
+        if falha is not None:
+            raise falha
+
+    def dirigir(self, esquerda, direita):
+        if esquerda == 0 and direita == 0:
+            self.parar()
+            return
+        if (
+            self._continuo
+            and abs(esquerda - self.ultimas["esquerda"]) < 0.015
+            and abs(direita - self.ultimas["direita"]) < 0.015
+        ):
+            return
+        if not self._continuo:
+            self.parar()
+        potencias = [0.0, 0.0]
+        potencias[self.esquerdo] = esquerda * self.polaridade[0]
+        potencias[1 - self.esquerdo] = direita * self.polaridade[1]
+        try:
+            for i, ((a, b, enable), potencia) in enumerate(zip(self.canais, potencias)):
+                if potencia == 0:
+                    if self._estado_canais[i][0] != "off":
+                        self.parar_canal(i)
+                    continue
+                modo = "dc" if abs(potencia) >= 0.985 else "pwm"
+                novo = (modo, float(potencia))
+                ant_modo, ant_pot = self._estado_canais[i]
+                if ant_modo == modo and abs(ant_pot - potencia) < 0.001:
+                    continue
+                mesmo_sentido = ant_pot != 0 and (ant_pot > 0) == (potencia > 0)
+                ativo = a if potencia > 0 else b
+                if ant_modo != modo or not mesmo_sentido:
+                    if ant_modo != "off":
+                        self.parar_canal(i)
+                    if enable is not None:
+                        self.gpio.gpio_write(self.chip, ativo, 1)
+                        ativo = enable
+                elif enable is not None:
+                    ativo = enable
+                if modo == "dc":
+                    self.gpio.gpio_write(self.chip, ativo, 1)
+                else:
+                    tx_room = getattr(self.gpio, "tx_room", None)
+                    if callable(tx_room) and ant_modo == "pwm" and mesmo_sentido:
+                        livre = tx_room(self.chip, ativo, self.gpio.TX_PWM)
+                        if isinstance(livre, int) and livre <= 2:
+                            self.parar_canal(i)
+                            if enable is not None:
+                                self.gpio.gpio_write(self.chip, a if potencia > 0 else b, 1)
+                    self.gpio.tx_pwm(self.chip, ativo, PWM_HZ, _duty_pwm_seguro(potencia), 0, 0)
+                self._estado_canais[i] = novo
+            self.ultimas = {"esquerda": float(esquerda), "direita": float(direita)}
+            self._continuo = True
         except BaseException:
             self.parar()
             raise
@@ -101,6 +200,8 @@ class PonteH:
                     self.gpio.gpio_write(self.chip, pino, 0)
                 except Exception as exc:
                     falha = exc
+        self._continuo = False
+        self._estado_canais = [("off", 0.0), ("off", 0.0)]
         if falha is not None:
             raise falha
         self.ultimas = {"esquerda": 0.0, "direita": 0.0}
@@ -195,7 +296,13 @@ class Ultrassom:
             self.largura_ns = None
             self.armado = True
         try:
-            self.gpio.tx_pulse(self.chip, self.trig, 15, 10, 0, 1)
+            self.gpio.gpio_write(self.chip, self.trig, 1)
+            try:
+                fim_pulso = time.perf_counter_ns() + 15_000
+                while time.perf_counter_ns() < fim_pulso:
+                    pass
+            finally:
+                self.gpio.gpio_write(self.chip, self.trig, 0)
             self.pronto.wait(0.052)
         finally:
             with self.lock:
@@ -215,6 +322,13 @@ class Ultrassom:
         return Leitura(instante, "ok", cm)
 
 
+SILENCIO_POS_ECO_S = 0.038
+CICLO_MIN_US_S = 0.065
+JANELA_US = {"frente": 3, "esquerda": 5, "direita": 5}
+VALIDADE_HISTORICO_US_S = 1.2
+ENCODER_DEBOUNCE_US = 250
+
+
 class Ultrassons:
     """Dispara um sensor por vez e intercala a frente entre os laterais."""
 
@@ -225,6 +339,9 @@ class Ultrassons:
         }
         ordem = ("frente", "esquerda", "frente", "direita")
         self.ordem = [lado for lado in ordem if lado in self.sensores]
+        self._historico = {
+            lado: deque(maxlen=JANELA_US.get(lado, 5)) for lado in self.sensores
+        }
         self.leituras = {}
         self.falha = None
         self.lock = Lock()
@@ -234,14 +351,41 @@ class Ultrassons:
             self.worker.start()
             recursos.callback(self.encerrar)
 
+    def _filtrar(self, lado, leitura):
+        hist = self._historico.setdefault(lado, deque(maxlen=JANELA_US.get(lado, 5)))
+        if leitura.estado == "muito perto":
+            hist.append(leitura)
+            return leitura
+
+        while hist and (leitura.instante - hist[0].instante) > VALIDADE_HISTORICO_US_S:
+            hist.popleft()
+        hist.append(leitura)
+
+        oks = sorted(
+            item.cm for item in hist if item.estado == "ok" and item.cm is not None
+        )
+        if not oks:
+            return leitura
+
+        meio = len(oks) // 2
+        mediana = oks[meio] if len(oks) % 2 == 1 else (oks[meio - 1] + oks[meio]) / 2.0
+
+        if leitura.estado == "ok":
+            return Leitura(leitura.instante, "ok", mediana)
+        if leitura.estado in ("fora de alcance", "sem pulso de echo", "echo sem descida") and len(oks) >= max(2, (len(hist) + 1) // 2):
+            return Leitura(leitura.instante, "ok", mediana)
+        return leitura
+
     def _ler(self):
         try:
             while not self.fim.is_set():
                 for lado in self.ordem:
                     leitura = self.sensores[lado].medir()
+                    filtrada = self._filtrar(lado, leitura)
                     with self.lock:
-                        self.leituras[lado] = leitura
-                    if self.fim.wait(max(0, 0.065 - (time.monotonic() - leitura.instante))):
+                        self.leituras[lado] = filtrada
+                    decorrido = time.monotonic() - leitura.instante
+                    if self.fim.wait(max(SILENCIO_POS_ECO_S, CICLO_MIN_US_S - decorrido)):
                         return
         except Exception as exc:
             with self.lock:
@@ -262,7 +406,10 @@ class Encoder:
     def __init__(self, gpio, chip, recursos, cfg):
         pino = cfg["gpio"]
         self.pulsos_por_volta = cfg["pulsos_por_volta"]
-        gpio.gpio_claim_alert(chip, pino, gpio.RISING_EDGE)
+        gpio.gpio_claim_alert(chip, pino, gpio.RISING_EDGE, gpio.SET_PULL_UP)
+        set_debounce = getattr(gpio, "gpio_set_debounce_micros", None)
+        if callable(set_debounce):
+            set_debounce(chip, pino, ENCODER_DEBOUNCE_US)
         self.alerta = gpio.callback(chip, pino, gpio.RISING_EDGE)
         recursos.callback(self.alerta.cancel)
 

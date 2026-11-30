@@ -4,12 +4,12 @@
     "in1": 5,
     "in2": 6,
     "in3": 7,
-    "in4": 1,
+    "in4": 12,
     "habilitacao": null,
     "ena": null,
     "enb": null,
-    "canal_esquerdo": "A",
-    "inverter_esquerdo": false,
+    "canal_esquerdo": "B",
+    "inverter_esquerdo": true,
     "inverter_direito": false
   },
   "ultrassons": {
@@ -28,8 +28,8 @@
   "garra": {
     "servo_esquerdo": 23,
     "servo_direito": 24,
-    "aberta_us": [1464, 867],
-    "fechada_us": [867, 1464],
+    "aberta_us": [1100, 1900],
+    "fechada_us": [1500, 1500],
     "assentar_s": 0.7,
     "manter_fechada": false
   },
@@ -50,9 +50,9 @@
   "tabuleiro": {
     "divisoes": 8,
     "bloqueadas": [],
-    "cm_por_pulso": null,
+    "cm_por_pulso": 7.5,
     "sinal_giro": 1,
-    "raio_chassi_cm": null,
+    "raio_chassi_cm": 10.5,
     "alcance_garra_cm": null,
     "raio_bloco_cm": null
   }

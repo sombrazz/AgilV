@@ -58,12 +58,25 @@ class Handler(SimpleHTTPRequestHandler):
             self.resposta(503, {"error": str(exc)})
 
     def do_POST(self):
-        if self.path != "/api/comando":
-            return self.resposta(404, {"error": "Rota indisponível."})
+        rota = self.path.split("?", 1)[0]
         if self.server.estacao is None:
             return self.resposta(503, {
                 "error": "GPIO desabilitado. Inicie o painel com --hardware.",
             })
+        if rota == "/api/visao":
+            try:
+                tamanho = int(self.headers.get("Content-Length", 0))
+                if not 0 < tamanho <= 16384:
+                    raise ValueError("Tamanho inválido.")
+                dados = json.loads(self.rfile.read(tamanho))
+                if not isinstance(dados, dict):
+                    raise ValueError("Dados de visão inválidos.")
+                self.server.estacao.atualizar_visao(dados, self.client_address[0])
+            except (ValueError, KeyError, TypeError) as exc:
+                return self.resposta(400, {"error": str(exc)})
+            return self.resposta(200, {"ok": True})
+        if rota != "/api/comando":
+            return self.resposta(404, {"error": "Rota indisponível."})
         try:
             tamanho = int(self.headers.get("Content-Length", 0))
             if not 0 < tamanho <= 128:
@@ -71,6 +84,9 @@ class Handler(SimpleHTTPRequestHandler):
             cmd = json.loads(self.rfile.read(tamanho))["command"]
             if not isinstance(cmd, str):
                 raise ValueError("Comando inválido.")
+            registrar = getattr(type(self.server.estacao), "registrar_cliente", None)
+            if callable(registrar):
+                self.server.estacao.registrar_cliente(self.client_address[0])
             self.server.estacao.comando(cmd)
         except (ValueError, KeyError, TypeError) as exc:
             return self.resposta(409, {"error": str(exc)})

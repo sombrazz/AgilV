@@ -14,11 +14,12 @@ ERRO_ENCAIXE_CM = 5.0
 
 
 class Navegador:
-    def __init__(self, controle, tabuleiro, dimensoes, ler_pose, marcha):
+    def __init__(self, controle, tabuleiro, dimensoes, ler_pose, marcha, escala=0):
         self.controle, self.tabuleiro = controle, tabuleiro
         self.chassi, self.alcance, self.bloco = dimensoes
         self.raio_carga = max(self.chassi, self.alcance + self.bloco)
         self.ler_pose, self.marcha = ler_pose, marcha
+        self.tolerancia = max(TOLERANCIA_CM, (escala or 0) * 0.65)
 
     def executar(self, plano, origem, destino, fase):
         self.controle.conferir_parada()
@@ -73,7 +74,7 @@ class Navegador:
 
     def andar(self, alvo, *, transportando=False, rumo=None):
         x, y, _ = self.ler_pose()
-        if math.dist((x, y), alvo) <= TOLERANCIA_CM:
+        if math.dist((x, y), alvo) <= self.tolerancia:
             return
         encaixe = transportando and rumo is not None
         if rumo is None:
@@ -85,9 +86,9 @@ class Navegador:
             px, py, angulo = self.ler_pose()
             dx, dy = alvo[0] - px, alvo[1] - py
             restante = dx * ux + dy * uy
-            if abs(dx * uy - dy * ux) > TOLERANCIA_CM or abs(erro_angular(rumo, angulo)) > 7:
+            if abs(dx * uy - dy * ux) > self.tolerancia or abs(erro_angular(rumo, angulo)) > 7:
                 raise Bloqueado("O chassi desviou do trecho planejado.")
-            if restante < -TOLERANCIA_CM:
+            if restante < -self.tolerancia:
                 raise Bloqueado("A odometria indica que o chassi passou do ponto planejado.")
             p = px, py
             raio = self.raio_carga if transportando and not encaixe else self.chassi
@@ -98,7 +99,7 @@ class Navegador:
                 carga_final = deslocar(alvo, rumo, self.alcance)
                 if not self.tabuleiro.segmento(carga, carga_final, self.bloco + 1):
                     raise Bloqueado("O bloco perdeu a folga no mapa da arena.")
-            return math.dist(p, alvo) > TOLERANCIA_CM
+            return math.dist(p, alvo) > self.tolerancia
 
         prazo = time.monotonic() + 18
         while time.monotonic() < prazo:
@@ -122,7 +123,7 @@ class Navegador:
         def supervisionar():
             px, py, angulo = self.ler_pose()
             desloc_x, desloc_y = alvo[0] - px, alvo[1] - py
-            if (abs(desloc_x * uy - desloc_y * ux) > TOLERANCIA_CM
+            if (abs(desloc_x * uy - desloc_y * ux) > self.tolerancia
                     or desloc_x * ux + desloc_y * uy < -ERRO_ENCAIXE_CM
                     or abs(erro_angular(rumo, angulo)) > 7
                     or not self.tabuleiro.segmento((px, py), alvo, self.chassi + 1)):

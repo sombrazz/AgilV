@@ -55,9 +55,17 @@ class Controle:
             limites["frente"] = self.mov["folga_frente_cm"]
         self._passo(esq * potencia, dir_ * potencia, duracao, limites)
 
+    def dirigir_livre(self, comando):
+        potencia = self.mov["potencia"]
+        esq, dir_ = COMANDOS[comando]
+        self.ponte.dirigir(esq * potencia, dir_ * potencia)
+
+    def dirigir_potencias(self, esquerda, direita):
+        self.ponte.dirigir(esquerda, direita)
+
     def passo_navegacao(self, comando, duracao, transportando, supervisionar):
         esq, direita = COMANDOS[comando]
-        limites = self._limites_laterais()
+        limites = {}
         if comando == "w" and not transportando:
             limites["frente"] = self.mov["folga_frente_cm"]
         potencia = self.coleta["potencia"]

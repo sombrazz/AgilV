@@ -1,2 +1,4 @@
 __pycache__/
 .runtime/
+*.zip
+agilv_pi/_pulsos_rt.*.so

@@ -1,0 +1,7 @@
+path: D:/AgilV/ready_nn/train/cubes_unified
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 1
+names: ['cube']

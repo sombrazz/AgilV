@@ -113,3 +113,20 @@ class MissaoTest(unittest.TestCase):
         estacao.pronto_tabuleiro, estacao.referenciado, estacao.dados = True, False, {}
         with self.assertRaisesRegex(ValueError, "Referencie a pose"):
             estacao.comando("entregar D5 A1")
+
+    def test_navegador_aceita_encoder_de_7_5_cm_por_pulso(self):
+        cfg = carregar(PADRAO)
+        self.assertEqual(cfg["tabuleiro"]["cm_por_pulso"], 7.5)
+        self.assertEqual(cfg["tabuleiro"]["raio_chassi_cm"], 10.5)
+        pose = [50.0, 50.0, 0.0]
+        controle = Mock()
+
+        def passo(comando, _duracao, _transportando, supervisionar):
+            if comando == "w" and supervisionar():
+                pose[0] += 7.5
+            supervisionar()
+
+        controle.passo_navegacao.side_effect = passo
+        navegador = Navegador(controle, Tabuleiro(), (10.5, 20, 3), lambda: tuple(pose), nullcontext, escala=7.5)
+        navegador.andar((64.0, 50.0), rumo=0)
+        self.assertEqual(pose[0], 65.0)

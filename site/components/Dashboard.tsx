@@ -1,8 +1,8 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import "./dashboard.css";
-import { Arena } from "./Arena";
+import { Arena, type DistanceTelemetry } from "./Arena";
 import { BoardControls } from "./BoardControls";
 import { DrivetrainTelemetry } from "./dashboard/DrivetrainTelemetry";
 import {
@@ -11,6 +11,10 @@ import {
 } from "./dashboard/Mpu6050Visualizer";
 import { UltrasonicRadar } from "./dashboard/UltrasonicRadar";
 import { Simulation, type Frame, type Lang, type Mode } from "./simulation";
+
+type DriveKey = "w" | "a" | "s" | "d";
+
+const driveKeys = new Set<DriveKey>(["w", "a", "s", "d"]);
 
 const manualKeys = new Map([
   ["w", "w"],
@@ -58,6 +62,8 @@ type VisionState = {
   pronto?: boolean;
   erro?: string | null;
   modelo?: string;
+  conf?: number;
+  somente_cubo?: boolean;
   timestamp?: number;
   idade_s?: number | null;
   largura?: number;
@@ -65,6 +71,7 @@ type VisionState = {
   fps_camera?: number;
   fps_deteccao?: number;
   deteccoes?: VisionDetection[];
+  pistas?: VisionDetection[];
 };
 
 const labels = {
@@ -147,12 +154,16 @@ export default function Dashboard({
   const [prefsReady, setPrefsReady] = useState(false);
   const [pollError, setPollError] = useState("");
   const [vision, setVision] = useState("http://localhost:8090");
+  const [visionConfPct, setVisionConfPct] = useState(70);
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraLoaded, setCameraLoaded] = useState(false);
   const [cameraNonce, setCameraNonce] = useState(0);
   const [visionState, setVisionState] = useState<VisionState | null>(null);
   const [visionError, setVisionError] = useState("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [heldDrive, setHeldDrive] = useState<DriveKey | null>(null);
+  const [calOpen, setCalOpen] = useState(false);
+  const [encCalOpen, setEncCalOpen] = useState(false);
 
   const sim = useRef<Simulation | null>(null);
   if (sim.current === null) {
@@ -165,6 +176,14 @@ export default function Dashboard({
     const initial = sim.current!.frame();
     return [toSample(initial)];
   });
+  const [distanceInfo, setDistanceInfo] = useState<DistanceTelemetry | null>({
+    traveledCm: 0,
+    straightCm: 0,
+    originCm: [0, 0],
+    deltaTicks: 0,
+    cmPerPulse: 1.25,
+    zeroed: false,
+  });
   const [link, setLink] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -174,12 +193,150 @@ export default function Dashboard({
   const generation = useRef(0);
   const picked = useRef(false);
   const keyFlashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heldDriveRef = useRef<DriveKey | null>(null);
+  const holdGenRef = useRef(0);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdAbortRef = useRef<AbortController | null>(null);
+  const holdInFlightRef = useRef(false);
+  const holdFallbackRef = useRef(false);
+  const stopEchoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockedRef = useRef(false);
+  const driveDisabledRef = useRef(false);
+  const dataRef = useRef<Frame | null>(data);
+  const tripRef = useRef<{
+    integratedCm: number;
+    baseDistanceCm: number;
+    originCm: [number, number];
+    baseTicks: number | null;
+    lastPose: [number, number, number] | null;
+    lastServerDistanceCm: number | null;
+    lastPathLen: number;
+    zeroed: boolean;
+  }>({
+    integratedCm: 0,
+    baseDistanceCm: 0,
+    originCm: [0, 0],
+    baseTicks: null,
+    lastPose: null,
+    lastServerDistanceCm: null,
+    lastPathLen: 1,
+    zeroed: false,
+  });
+
+  const resetTripState = useCallback((clearUi: boolean) => {
+    tripRef.current = {
+      integratedCm: 0,
+      baseDistanceCm: 0,
+      originCm: [0, 0],
+      baseTicks: null,
+      lastPose: null,
+      lastServerDistanceCm: null,
+      lastPathLen: 0,
+      zeroed: false,
+    };
+    dataRef.current = null;
+    if (clearUi) setDistanceInfo(null);
+  }, []);
 
   const pushFrame = useCallback((frame: Frame) => {
+    dataRef.current = frame;
+    const trip = tripRef.current;
+    const pose = frame.pose;
+    const serverDist =
+      typeof frame.distance_cm === "number" && Number.isFinite(frame.distance_cm)
+        ? frame.distance_cm
+        : null;
+    const serverOdomTicks =
+      typeof frame.odometer_ticks === "number" && Number.isFinite(frame.odometer_ticks)
+        ? frame.odometer_ticks
+        : null;
+    const cmPerPulse =
+      typeof frame.cm_por_pulso === "number" && Number.isFinite(frame.cm_por_pulso)
+        ? frame.cm_por_pulso
+        : null;
+
+    const mapReset =
+      (serverDist !== null &&
+        trip.lastServerDistanceCm !== null &&
+        serverDist + 0.5 < trip.lastServerDistanceCm) ||
+      (serverDist === null && trip.lastPathLen > 1 && frame.path.length <= 1);
+
+    if (mapReset) {
+      trip.integratedCm = 0;
+      trip.baseDistanceCm = 0;
+      trip.originCm = pose ? [pose[0], pose[1]] : [0, 0];
+      trip.baseTicks = frame.ticks;
+      trip.zeroed = false;
+    }
+
+    if (trip.baseTicks === null) {
+      trip.baseTicks = frame.ticks;
+    }
+
+    if (pose && trip.lastPose) {
+      const stepCm = Math.hypot(pose[0] - trip.lastPose[0], pose[1] - trip.lastPose[1]);
+      if (stepCm >= 0.01 && stepCm < 200) {
+        trip.integratedCm += stepCm;
+      }
+    }
+
+    trip.lastPose = pose ? [pose[0], pose[1], pose[2]] : null;
+    trip.lastServerDistanceCm = serverDist;
+    trip.lastPathLen = frame.path.length;
+
+    const rawTotalCm = serverDist !== null ? serverDist : trip.integratedCm;
+    const traveledCm = Math.max(0, rawTotalCm - trip.baseDistanceCm);
+    const straightCm = pose
+      ? Math.hypot(pose[0] - trip.originCm[0], pose[1] - trip.originCm[1])
+      : 0;
+    const deltaTicks = trip.zeroed
+      ? Math.max(0, frame.ticks - (trip.baseTicks ?? frame.ticks))
+      : serverOdomTicks !== null
+        ? Math.max(0, serverOdomTicks)
+        : Math.max(0, frame.ticks - (trip.baseTicks ?? frame.ticks));
+
+    setDistanceInfo({
+      traveledCm,
+      straightCm,
+      originCm: [trip.originCm[0], trip.originCm[1]],
+      deltaTicks,
+      cmPerPulse,
+      zeroed: trip.zeroed,
+    });
+
     setData(frame);
     setHistory((prev) => {
       const next = [...prev, toSample(frame)];
       return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+    });
+  }, []);
+
+  const resetDistance = useCallback(() => {
+    const frame = dataRef.current;
+    const trip = tripRef.current;
+    const serverDist =
+      frame && typeof frame.distance_cm === "number" && Number.isFinite(frame.distance_cm)
+        ? frame.distance_cm
+        : null;
+    const rawTotalCm = serverDist !== null ? serverDist : trip.integratedCm;
+    const originCm: [number, number] = frame?.pose
+      ? [frame.pose[0], frame.pose[1]]
+      : [0, 0];
+    trip.baseDistanceCm = rawTotalCm;
+    trip.baseTicks = frame ? frame.ticks : trip.baseTicks;
+    trip.originCm = originCm;
+    trip.zeroed = true;
+    const cmPerPulse =
+      frame && typeof frame.cm_por_pulso === "number" && Number.isFinite(frame.cm_por_pulso)
+        ? frame.cm_por_pulso
+        : null;
+    setDistanceInfo({
+      traveledCm: 0,
+      straightCm: 0,
+      originCm,
+      deltaTicks: 0,
+      cmPerPulse,
+      zeroed: true,
     });
   }, []);
 
@@ -188,7 +345,21 @@ export default function Dashboard({
       const storedServer = localStorage.getItem("agilv.pi") ?? "";
       const storedVision = localStorage.getItem("agilv.vision") ?? "";
       if (storedServer) setServer(storedServer);
-      if (storedVision) setVision(storedVision);
+      const normalizedVision = /^(https?:\/\/)?(localhost|127\.0\.0\.1):8000\/?$/i.test(
+        storedVision.trim(),
+      )
+        ? "http://localhost:8090"
+        : storedVision;
+      if (normalizedVision) {
+        setVision(normalizedVision);
+        if (normalizedVision !== storedVision) {
+          localStorage.setItem("agilv.vision", normalizedVision);
+        }
+      }
+      const storedConf = Number(localStorage.getItem("agilv.visionConf"));
+      if (Number.isFinite(storedConf) && storedConf >= 10 && storedConf <= 99) {
+        setVisionConfPct(Math.round(storedConf));
+      }
     } catch {}
     setPrefsReady(true);
   }, []);
@@ -210,6 +381,32 @@ export default function Dashboard({
   }, [vision, prefsReady]);
 
   useEffect(() => {
+    if (!prefsReady) return;
+    try {
+      localStorage.setItem("agilv.visionConf", String(visionConfPct));
+    } catch {}
+  }, [visionConfPct, prefsReady]);
+
+  useEffect(() => {
+    if (!prefsReady || source !== "pi") return;
+    const base = vision.trim() || "http://localhost:8090";
+    const conf = Number((visionConfPct / 100).toFixed(2));
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void fetch(apiUrl(base, "/config"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conf }),
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2000)]),
+      }).catch(() => {});
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [prefsReady, source, vision, cameraOn, cameraNonce, visionConfPct]);
+
+  useEffect(() => {
     if (!prefsReady || !cameraOn || source !== "pi") {
       setVisionState(null);
       return;
@@ -227,6 +424,18 @@ export default function Dashboard({
             signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2500)]),
           },
         );
+        if (result.status === 404) {
+          if (active) {
+            setVisionState({
+              pronto: false,
+              modelo: "MJPEG direto",
+              deteccoes: [],
+            });
+            setVisionError("");
+          }
+          if (active) timer = setTimeout(poll, 2500);
+          return;
+        }
         const state = (await result.json().catch(() => null)) as
           | VisionState
           | null;
@@ -234,9 +443,24 @@ export default function Dashboard({
         if (active) {
           const stale = state.idade_s != null && state.idade_s > 3;
           setVisionState(
-            stale ? { ...state, pronto: false, deteccoes: [] } : state,
+            stale ? { ...state, pronto: false, deteccoes: [], pistas: [] } : state,
           );
           setVisionError(state.erro || (stale ? "stale" : ""));
+          if (!stale && state.pronto && server.trim()) {
+            void fetch(apiUrl(server, "/api/visao"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                pronto: true,
+                largura: state.largura,
+                altura: state.altura,
+                conf: state.conf,
+                deteccoes: state.deteccoes ?? [],
+                pistas: state.pistas ?? [],
+              }),
+              signal: AbortSignal.any([abort.signal, AbortSignal.timeout(1200)]),
+            }).catch(() => {});
+          }
         }
       } catch (e) {
         if (!active) return;
@@ -255,7 +479,7 @@ export default function Dashboard({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [cameraOn, source, vision, prefsReady]);
+  }, [cameraOn, source, vision, server, prefsReady]);
 
   useEffect(() => {
     if (demo || !prefsReady || picked.current) return;
@@ -279,8 +503,9 @@ export default function Dashboard({
   useEffect(() => {
     if (source === "sim") {
       setPollError("");
+      resetTripState(false);
       const first = sim.current!.frame();
-      setData(first);
+      pushFrame(first);
       setHistory([toSample(first)]);
       const clock = setInterval(() => {
         sim.current!.tick();
@@ -296,6 +521,7 @@ export default function Dashboard({
     let delay = 450;
     const stateUrl = apiUrl(server, "/api/estado");
     const commandUrl = apiUrl(server, "/api/comando");
+    resetTripState(true);
     setData(null);
     setHistory([]);
     setLink(false);
@@ -322,6 +548,7 @@ export default function Dashboard({
         const err = e as Error;
         if (err.name === "AbortError") return;
         setLink(false);
+        resetTripState(true);
         setData(null);
         delay = 1800;
         setPollError(
@@ -349,10 +576,11 @@ export default function Dashboard({
           keepalive: true,
         }).catch(() => {});
     };
-  }, [source, server, prefsReady, pushFrame]);
+  }, [source, server, prefsReady, pushFrame, resetTripState]);
 
   function changeSource(next: "sim" | "pi") {
     if (source === next) return;
+    stopHold(true);
     picked.current = true;
     generation.current++;
     req.current = false;
@@ -360,6 +588,7 @@ export default function Dashboard({
     setError("");
     setPollError("");
     sim.current!.command("stop");
+    resetTripState(true);
     setData(null);
     setHistory([]);
     setLink(false);
@@ -418,12 +647,200 @@ export default function Dashboard({
   );
 
   const real = source === "pi";
+  const imuCal = data?.imu_cal ?? null;
+  const calActive = !!imuCal?.ativa;
+  const encCal = data?.encoder_cal ?? null;
+  const encCalActive = !!encCal?.ativa;
+  const straightHold = imuCal ? imuCal.estabilizar_reto : true;
   const locked = real && (!link || busy || !!data?.busy);
+  const driveDisabled =
+    real && (!link || calActive || encCalActive || (!heldDrive && (busy || !!data?.busy)));
   const mode = data?.mode;
   const mission = mode === "missao";
   const boardMode =
     !!data?.tabuleiro &&
     (mode === "tabuleiro" || (mode === "assistido" && !!data?.exploracao));
+
+  lockedRef.current = locked;
+  driveDisabledRef.current = driveDisabled;
+
+  const stopHold = useCallback(
+    (sendStop = true) => {
+      const wasHeld = heldDriveRef.current !== null;
+      const hadInFlight = holdInFlightRef.current;
+      heldDriveRef.current = null;
+      setHeldDrive(null);
+      setActiveKey((prev) =>
+        prev && driveKeys.has(prev as DriveKey) ? null : prev,
+      );
+      holdGenRef.current += 1;
+      if (holdTimerRef.current) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      if (stopEchoTimerRef.current) {
+        clearTimeout(stopEchoTimerRef.current);
+        stopEchoTimerRef.current = null;
+      }
+      if (holdAbortRef.current) {
+        holdAbortRef.current.abort();
+        holdAbortRef.current = null;
+      }
+      holdInFlightRef.current = false;
+      if (!wasHeld) return;
+      if (source === "sim") {
+        sim.current!.command("stop");
+        pushFrame(sim.current!.frame());
+        return;
+      }
+      if (sendStop && link) {
+        const stopGen = holdGenRef.current;
+        const postStop = () =>
+          void fetch(apiUrl(server, "/api/comando"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ command: "stop" }),
+            keepalive: true,
+          }).catch(() => {});
+        postStop();
+        if (hadInFlight) {
+          stopEchoTimerRef.current = setTimeout(() => {
+            stopEchoTimerRef.current = null;
+            if (holdGenRef.current === stopGen) postStop();
+          }, 90);
+        }
+      }
+    },
+    [source, link, server, pushFrame],
+  );
+
+  const startHold = useCallback(
+    (dir: DriveKey) => {
+      if (mode !== "manual" || driveDisabledRef.current) return;
+      if (heldDriveRef.current === dir) return;
+
+      if (holdTimerRef.current) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      if (stopEchoTimerRef.current) {
+        clearTimeout(stopEchoTimerRef.current);
+        stopEchoTimerRef.current = null;
+      }
+      if (holdAbortRef.current) {
+        holdAbortRef.current.abort();
+        holdAbortRef.current = null;
+      }
+
+      setError("");
+      heldDriveRef.current = dir;
+      setHeldDrive(dir);
+      setActiveKey(dir);
+      const holdGen = ++holdGenRef.current;
+
+      if (source === "sim") {
+        const stepSim = () => {
+          if (holdGenRef.current !== holdGen) return;
+          sim.current!.command(dir);
+          pushFrame(sim.current!.frame());
+          holdTimerRef.current = setTimeout(stepSim, 210);
+        };
+        stepSim();
+        return;
+      }
+
+      const commandUrl = apiUrl(server, "/api/comando");
+      const gen = generation.current;
+
+      const pump = async () => {
+        if (holdGenRef.current !== holdGen || gen !== generation.current) return;
+        const controller = new AbortController();
+        holdAbortRef.current = controller;
+        holdInFlightRef.current = true;
+        const useFallback = holdFallbackRef.current;
+        const payload = useFallback ? dir : `segurar ${dir}`;
+        let nextDelay = useFallback ? 260 : 170;
+
+        try {
+          const r = await fetch(commandUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ command: payload }),
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(1500),
+            ]),
+          });
+          if (holdGenRef.current !== holdGen || gen !== generation.current)
+            return;
+          if (!r.ok) {
+            const obj = await r.json().catch(() => null);
+            const msg = String(obj?.error || "Comando recusado.");
+            if (!useFallback && r.status === 409 && /indispon/i.test(msg)) {
+              holdFallbackRef.current = true;
+              holdInFlightRef.current = false;
+              holdAbortRef.current = null;
+              void pump();
+              return;
+            }
+            if (useFallback && r.status === 409 && /ocupado/i.test(msg)) {
+              nextDelay = 120;
+            } else {
+              setError(msg);
+              stopHold(false);
+              return;
+            }
+          }
+        } catch (e) {
+          if (holdGenRef.current !== holdGen || gen !== generation.current)
+            return;
+          const err = e as Error;
+          if (err.name === "AbortError") return;
+          setError(
+            err.name === "TimeoutError"
+              ? tr(
+                  "O servidor demorou a responder. Confira o estado antes de repetir.",
+                  "The server took too long. Check the state before retrying.",
+                )
+              : err.message,
+          );
+          stopHold(false);
+          return;
+        } finally {
+          if (holdAbortRef.current === controller) {
+            holdAbortRef.current = null;
+          }
+          if (holdGenRef.current === holdGen) {
+            holdInFlightRef.current = false;
+          }
+        }
+
+        if (holdGenRef.current === holdGen && gen === generation.current) {
+          holdTimerRef.current = setTimeout(() => {
+            holdTimerRef.current = null;
+            void pump();
+          }, nextDelay);
+        }
+      };
+
+      void pump();
+    },
+    [mode, source, server, tr, pushFrame, stopHold],
+  );
+
+  useEffect(() => {
+    holdFallbackRef.current = false;
+  }, [source, server]);
+
+  useEffect(() => {
+    if (mode !== "manual" || (real && !link)) {
+      stopHold(real && link);
+    }
+  }, [mode, real, link, stopHold]);
+
+  useEffect(() => {
+    return () => stopHold(true);
+  }, [stopHold]);
 
   const fmt = (v: number | null | undefined, places = 0) => {
     if (v == null) return "—";
@@ -435,7 +852,7 @@ export default function Dashboard({
   };
 
   useEffect(() => {
-    if (mode !== "manual" || locked) return;
+    if (mode !== "manual") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.repeat ||
@@ -455,6 +872,13 @@ export default function Dashboard({
         return;
 
       const lower = event.key.toLowerCase();
+      if (driveKeys.has(lower as DriveKey)) {
+        if (driveDisabledRef.current) return;
+        event.preventDefault();
+        startHold(lower as DriveKey);
+        return;
+      }
+      if (lockedRef.current) return;
       const command = manualKeys.get(lower);
       if (!command) return;
       event.preventDefault();
@@ -463,12 +887,67 @@ export default function Dashboard({
       keyFlashTimer.current = setTimeout(() => setActiveKey(null), 200);
       void send(command);
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      const lower = event.key.toLowerCase();
+      if (heldDriveRef.current === lower) {
+        event.preventDefault();
+        stopHold();
+      }
+    };
+    const onBlur = () => stopHold();
+    const onVisibility = () => {
+      if (document.hidden) stopHold();
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (keyFlashTimer.current) clearTimeout(keyFlashTimer.current);
     };
-  }, [mode, locked, send]);
+  }, [mode, send, startHold, stopHold]);
+
+  const driveButtonProps = (dir: DriveKey) => ({
+    disabled: driveDisabled,
+    onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 || driveDisabled) return;
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {}
+      startHold(dir);
+    },
+    onPointerUp: (e: PointerEvent<HTMLButtonElement>) => {
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {}
+      stopHold();
+    },
+    onPointerCancel: () => stopHold(),
+    onLostPointerCapture: () => stopHold(),
+    onContextMenu: (e: MouseEvent<HTMLButtonElement>) => e.preventDefault(),
+    onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if ((e.key === "Enter" || e.key === " ") && !e.repeat) {
+        e.preventDefault();
+        startHold(dir);
+      }
+    },
+    onKeyUp: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        stopHold();
+      }
+    },
+    onBlur: () => {
+      if (heldDriveRef.current === dir) stopHold();
+    },
+  });
 
   const connectionMessage = link
     ? tr("Raspberry conectado", "Raspberry connected")
@@ -491,11 +970,27 @@ export default function Dashboard({
             );
 
   const visionBase = vision.trim() || "http://localhost:8090";
+  const piCameraBase = (() => {
+    const trimmed = server.trim();
+    if (!trimmed) return "http://agilz.local:8000";
+    try {
+      const u = new URL(apiUrl(trimmed, "/"));
+      return `${u.protocol}//${u.hostname}:8000`;
+    } catch {
+      return "http://agilz.local:8000";
+    }
+  })();
   const streamUrl = cameraOn
     ? apiUrl(visionBase, "/stream.mjpg") + "?t=" + cameraNonce
     : "";
+  const visionConfThreshold = visionConfPct / 100;
   const visionDetections = visionState?.pronto
-    ? visionState.deteccoes ?? []
+    ? (visionState.deteccoes ?? []).filter(
+        (item) =>
+          [item.forma, item.classe_original].some((classe) =>
+            ["cube", "cubo"].includes(classe?.toLowerCase() ?? ""),
+          ) && item.confianca > visionConfThreshold,
+      )
     : [];
   const cuboVisao = visionDetections.find(
     (item) =>
@@ -569,7 +1064,19 @@ export default function Dashboard({
     ["control", tr("Operação", "Operation")],
   ];
 
-  const isRunning = (real ? link && (busy || !!data?.busy) : fase === "explorando");
+  const activeMissionPhases = new Set([
+    "explorando",
+    "search",
+    "align",
+    "coletando",
+    "indo_ao_bloco",
+    "return",
+    "transportando",
+    "soltando",
+  ]);
+  const isRunning = real
+    ? link && (busy || !!data?.busy || heldDrive !== null)
+    : activeMissionPhases.has(fase);
   const statusOnline = real ? link : true;
   const frontCm = data?.us.frente.estado === "ok" ? data?.us.frente.cm : null;
   const frontColor =
@@ -584,17 +1091,25 @@ export default function Dashboard({
   const missionSteps = [
     { id: "idle", label: tr("Espera", "Standby") },
     { id: "explorando", label: tr("Exploração", "Exploring") },
-    { id: "alvo", label: tr("Alvo", "Target") },
-    { id: "concluido", label: tr("Final", "Done") },
+    { id: "alvo", label: tr("Alvo & Coleta", "Target & Grab") },
+    { id: "retorno", label: tr("Origem (0,0)", "Origin (0,0)") },
   ];
   const missionStepIndex =
-    fase === "done" || fase === "entregue" || fase === "sem_passagens" || fase === "limite_exploracao"
-      ? 3
-      : data?.cube || cuboEstimado
-        ? 2
-        : fase === "explorando" || fase === "search"
-          ? 1
-          : 0;
+    fase === "done" ||
+    fase === "entregue" ||
+    fase === "sem_passagens" ||
+    fase === "limite_exploracao"
+      ? 4
+      : fase === "return" || fase === "transportando" || fase === "soltando"
+        ? 3
+        : fase === "align" ||
+            fase === "coletando" ||
+            fase === "indo_ao_bloco" ||
+            Boolean(data?.cube || cuboEstimado)
+          ? 2
+          : fase === "explorando" || fase === "search"
+            ? 1
+            : 0;
 
   function toggleCamera() {
     setCameraLoaded(false);
@@ -607,6 +1122,8 @@ export default function Dashboard({
     <Arena
       data={data}
       lang={lang}
+      distance={distanceInfo}
+      onResetDistance={resetDistance}
       cube={cuboEstimado ?? data?.cube ?? null}
       cubeEstimated={cuboEstimado !== null || !real}
       cubeLabel={
@@ -694,6 +1211,32 @@ export default function Dashboard({
               }}
             />
           </label>
+          <div className="visionPresetRow">
+            <button
+              type="button"
+              className="dashBtn"
+              onClick={() => {
+                setVision("http://localhost:8090");
+                setCameraLoaded(false);
+                setVisionError("");
+                setCameraNonce(Date.now());
+              }}
+            >
+              YOLO local (:8090)
+            </button>
+            <button
+              type="button"
+              className="dashBtn"
+              onClick={() => {
+                setVision(piCameraBase);
+                setCameraLoaded(false);
+                setVisionError("");
+                setCameraNonce(Date.now());
+              }}
+            >
+              {tr("Direto do Pi (:8000)", "Direct Pi (:8000)")}
+            </button>
+          </div>
           <motion.button
             whileTap={{ scale: 0.97 }}
             type="button"
@@ -713,6 +1256,41 @@ export default function Dashboard({
           </small>
         </div>
 
+        <div className="visionConfControl">
+          <div className="visionConfHead">
+            <label htmlFor="vision-conf-slider">
+              {tr("Certeza mínima · Cubo", "Min confidence · Cube")}
+            </label>
+            <strong className="visionConfBadge">&gt; {visionConfPct}%</strong>
+          </div>
+          <input
+            id="vision-conf-slider"
+            type="range"
+            className="visionConfSlider"
+            min={10}
+            max={99}
+            step={1}
+            value={visionConfPct}
+            aria-label={tr(
+              "Porcentagem mínima de certeza para detectar cubo",
+              "Minimum confidence percentage to detect a cube",
+            )}
+            onChange={(e) => setVisionConfPct(Number(e.target.value))}
+          />
+          <div className="visionConfScale">
+            <span>10%</span>
+            <span>50%</span>
+            <span>90%</span>
+            <span>99%</span>
+          </div>
+          <p className="visionConfHint">
+            {tr(
+              `Cubos > ${visionConfPct}% confirmam direto; piscadas ≥ 28% (~1 m) fazem o AGV dar uma checadinha na missão.`,
+              `Cubes > ${visionConfPct}% confirm directly; blinks ≥ 28% (~1 m) trigger a quick glance during missions.`,
+            )}
+          </p>
+        </div>
+
         {visionError && (
           <p className="dashboardNotice error" role="alert">
             {visionMessage}
@@ -721,7 +1299,10 @@ export default function Dashboard({
 
         <div className="visionDetectionsBlock">
           <span className="visionSubLabel">
-            {tr("Detecções 2D no quadro", "2D detections in frame")}
+            {tr(
+              `Cubos detectados (> ${visionConfPct}%)`,
+              `Detected cubes (> ${visionConfPct}%)`,
+            )}
           </span>
           <div className="cameraDetectionsList">
             {visionDetections.length ? (
@@ -746,8 +1327,8 @@ export default function Dashboard({
             ) : (
               <p className="visionEmptyNote">
                 {tr(
-                  "Nenhum objeto detectado no quadro atual.",
-                  "No object detected in current frame.",
+                  `Nenhum cubo detectado (> ${visionConfPct}%) no quadro atual.`,
+                  `No cube detected (> ${visionConfPct}%) in current frame.`,
                 )}
               </p>
             )}
@@ -760,6 +1341,302 @@ export default function Dashboard({
           </p>
         </div>
       </div>
+    </div>
+  );
+
+  const imuStage = imuCal?.etapa ?? "inativa";
+  const imuWizardVisible = calOpen || calActive || imuStage === "concluida" || imuStage === "erro";
+  const imuAxisLabel = ["X", "Y", "Z"][imuCal?.eixo_giro ?? 2] ?? "Z";
+
+  const imuPanel = (
+    <div className="imuAssistPanel">
+      <div className="imuAssistHeader">
+        <div className="imuAssistMeta">
+          <span className="imuAssistTitle">
+            {tr("Estabilização & Calibração MPU-6050", "MPU-6050 Heading Hold & Calibration")}
+          </span>
+          <div className="imuAssistBadges">
+            <span className={`imuBadge${imuCal?.calibrado ? " isCalibrated" : ""}`}>
+              {imuCal?.calibrado
+                ? `${tr("CALIBRADO", "CALIBRATED")} · ${imuAxisLabel} (${(imuCal.sinal_giro ?? 1) > 0 ? "+" : "-"}1)`
+                : tr("NÃO CALIBRADO", "UNCALIBRATED")}
+            </span>
+            {imuCal?.rumo_alvo != null && (
+              <span className="imuBadge isLock">
+                {tr("ALVO", "TARGET")} {fmt(imuCal.rumo_alvo, 0)}°
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="imuAssistHeaderActions">
+          <button
+            type="button"
+            className={`dashBtn imuToggleBtn${straightHold ? " isActive" : ""}`}
+            disabled={locked || calActive}
+            aria-pressed={straightHold}
+            onClick={() => void send(straightHold ? "imu_reto_off" : "imu_reto_on")}
+          >
+            {tr("Linha reta MPU", "MPU straight")}: {straightHold ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className="dashBtn imuCalToggleBtn"
+            disabled={real && !link}
+            aria-expanded={imuWizardVisible}
+            onClick={() => setCalOpen((open) => !open)}
+          >
+            {tr("Calibrar MPU", "Calibrate MPU")}
+          </button>
+        </div>
+      </div>
+
+      {imuWizardVisible && (
+        <div className="imuWizard">
+          <ol className="imuStepsRow" aria-label={tr("Etapas de calibração", "Calibration steps")}>
+            <li
+              className={
+                imuStage === "repouso"
+                  ? "active"
+                  : imuStage === "girar_esquerda" || imuStage === "concluida"
+                    ? "done"
+                    : undefined
+              }
+            >
+              <span>1. {tr("Repouso plano", "Flat stillness")}</span>
+            </li>
+            <li
+              className={
+                imuStage === "girar_esquerda"
+                  ? "active"
+                  : imuStage === "concluida"
+                    ? "done"
+                    : undefined
+              }
+            >
+              <span>2. {tr("Giro 90° esq.", "90° left turn")}</span>
+            </li>
+          </ol>
+
+          <p className="imuWizardInstruction" role="status">
+            {imuCal?.instrucao ||
+              tr(
+                "Coloque o AGV em superfície plana e inicie a auto-calibração guiada (estilo drone).",
+                "Place the AGV on a flat surface and start the guided drone-style auto-calibration.",
+              )}
+          </p>
+
+          {(calActive || imuStage === "concluida") && (
+            <div className="imuProgressWrap">
+              <div className="imuProgressTrack">
+                <div
+                  className="imuProgressFill"
+                  style={{ width: `${Math.max(0, Math.min(100, imuCal?.progresso ?? 0))}%` }}
+                />
+              </div>
+              <div className="imuProgressMeta">
+                <span>{imuCal?.progresso ?? 0}%</span>
+                {imuStage === "girar_esquerda" && (
+                  <span>
+                    {tr("Ângulo detectado", "Detected angle")}: {fmt(imuCal?.angulo_detectado, 1)}°
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="imuWizardActions">
+            {calActive ? (
+              <button
+                type="button"
+                className="dashBtn danger"
+                disabled={real && !link}
+                onClick={() => void send("calibrar_imu_cancelar")}
+              >
+                {tr("Cancelar", "Cancel")}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="dashBtn primary"
+                  disabled={locked}
+                  onClick={() => {
+                    setCalOpen(true);
+                    void send("calibrar_imu");
+                  }}
+                >
+                  {tr("Auto-calibrar (2 passos)", "Auto-calibrate (2 steps)")}
+                </button>
+                <button
+                  type="button"
+                  className="dashBtn"
+                  disabled={locked}
+                  onClick={() => {
+                    setCalOpen(true);
+                    void send("calibrar_imu_rapido");
+                  }}
+                >
+                  {tr("Zerar parado (2s)", "Quick zero (2s)")}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const encStage = encCal?.etapa ?? "inativa";
+  const encScale = encCal?.cm_por_pulso ?? data?.cm_por_pulso ?? null;
+  const encWizardVisible =
+    encCalOpen || encCalActive || encStage === "concluida" || encStage === "erro";
+
+  const encoderPanel = (
+    <div className="imuAssistPanel">
+      <div className="imuAssistHeader">
+        <div className="imuAssistMeta">
+          <span className="imuAssistTitle">
+            {tr(
+              "Auto-calibração do Encoder · Ultrassom",
+              "Encoder Auto-Calibration · Ultrasonic",
+            )}
+          </span>
+          <div className="imuAssistBadges">
+            <span className={`imuBadge${encScale != null ? " isCalibrated" : ""}`}>
+              {encScale != null
+                ? `${tr("CALIBRADO", "CALIBRATED")} · ${fmt(encScale, 2)} cm/p`
+                : tr("NÃO CALIBRADO", "UNCALIBRATED")}
+            </span>
+            {encCal?.variacao_cm != null && (encCalActive || encStage === "concluida") && (
+              <span className="imuBadge isLock">
+                Δ {fmt(encCal.variacao_cm, 1)} cm · {encCal.pulsos}p
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="imuAssistHeaderActions">
+          <button
+            type="button"
+            className="dashBtn imuCalToggleBtn"
+            disabled={real && !link}
+            aria-expanded={encWizardVisible}
+            onClick={() => {
+              if (encWizardVisible && !encCalActive) {
+                setEncCalOpen(false);
+                if (encStage === "concluida" || encStage === "erro") {
+                  void send("calibrar_encoder_cancelar");
+                }
+              } else {
+                setEncCalOpen((open) => !open);
+              }
+            }}
+          >
+            {tr("Calibrar encoder", "Calibrate encoder")}
+          </button>
+        </div>
+      </div>
+
+      {encWizardVisible && (
+        <div className="imuWizard">
+          <ol
+            className="imuStepsRow steps3"
+            aria-label={tr("Etapas de calibração do encoder", "Encoder calibration steps")}
+          >
+            <li
+              className={
+                encStage === "preparando" || encStage === "medindo_inicio"
+                  ? "active"
+                  : encStage === "movendo" ||
+                      encStage === "medindo_fim" ||
+                      encStage === "concluida"
+                    ? "done"
+                    : undefined
+              }
+            >
+              <span>1. {tr("Eco inicial (d₀)", "Start echo (d₀)")}</span>
+            </li>
+            <li
+              className={
+                encStage === "movendo"
+                  ? "active"
+                  : encStage === "medindo_fim" || encStage === "concluida"
+                    ? "done"
+                    : undefined
+              }
+            >
+              <span>2. {tr("Avanço reto", "Straight drive")}</span>
+            </li>
+            <li
+              className={
+                encStage === "medindo_fim"
+                  ? "active"
+                  : encStage === "concluida"
+                    ? "done"
+                    : undefined
+              }
+            >
+              <span>3. {tr("Eco final & salvar", "End echo & save")}</span>
+            </li>
+          </ol>
+
+          <p className="imuWizardInstruction" role="status">
+            {encCal?.instrucao ||
+              tr(
+                "Aponte o AGV no chão de frente (60–160 cm) para uma parede plana e livre. Ele abrirá a garra, medirá d₀, avançará reto e salvará cm/pulso automaticamente.",
+                "Point the AGV straight at a flat unobstructed wall (60–160 cm away). It will open the claw, measure d₀, drive straight, and save cm/pulse automatically.",
+              )}
+          </p>
+
+          {(encCalActive || encStage === "concluida" || encStage === "erro") && (
+            <div className="imuProgressWrap">
+              <div className="imuProgressTrack">
+                <div
+                  className={`imuProgressFill${encStage === "erro" ? " isError" : ""}`}
+                  style={{
+                    width: `${Math.max(0, Math.min(100, encCal?.progresso ?? 0))}%`,
+                  }}
+                />
+              </div>
+              <div className="imuProgressMeta">
+                <span>
+                  {encCal?.d0_cm != null ? `d₀ ${fmt(encCal.d0_cm, 1)} cm` : `${encCal?.progresso ?? 0}%`}
+                  {encCal?.d_atual_cm != null ? ` · US-F ${fmt(encCal.d_atual_cm, 1)} cm` : ""}
+                </span>
+                <span>
+                  {encCal?.variacao_cm != null
+                    ? `Δd ${fmt(encCal.variacao_cm, 1)} cm · ${encCal.pulsos}p`
+                    : `${encCal?.progresso ?? 0}%`}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="imuWizardActions">
+            {encCalActive ? (
+              <button
+                type="button"
+                className="dashBtn danger"
+                disabled={real && !link}
+                onClick={() => void send("calibrar_encoder_cancelar")}
+              >
+                {tr("Cancelar", "Cancel")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dashBtn primary"
+                disabled={locked || calActive}
+                onClick={() => {
+                  setEncCalOpen(true);
+                  void send("calibrar_encoder");
+                }}
+              >
+                {tr("Auto-calibrar pelo ultrassom", "Auto-calibrate via ultrasonic")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 
@@ -810,7 +1687,9 @@ export default function Dashboard({
       ) : mission ? (
         <div className="missionPanel">
           <div className="missionStatusHeader">
-            <span className={`missionPulseDot${fase === "explorando" ? " active" : ""}`} />
+            <span
+              className={`missionPulseDot${activeMissionPhases.has(fase) ? " active" : ""}`}
+            />
             <strong role="status">{translate(fase)}</strong>
           </div>
           <ol className="missionStepper" aria-label={tr("Etapas da missão", "Mission stages")}>
@@ -832,8 +1711,8 @@ export default function Dashboard({
           </ol>
           <p className="dashboardMuted">
             {tr(
-              "Cada exploração inicia em (0,0) com mapa limpo. Células livres e obstáculos surgem conforme o AGV avança.",
-              "Each exploration starts at (0,0) with a clean map. Free cells and obstacles appear as the AGV advances.",
+              "Explora o ambiente desconhecido a partir de (0,0), localiza o cubo pela visão, coleta com a garra e retorna à origem (0,0).",
+              "Explores the unknown environment from (0,0), spots the cube via vision, grabs it with the claw, and returns to origin (0,0).",
             )}
           </p>
           {real && !data?.exploracao?.pronto && (
@@ -844,6 +1723,14 @@ export default function Dashboard({
               )}
             </p>
           )}
+          {real && !visionState?.pronto && (
+            <p className="dashboardNotice">
+              {tr(
+                "Mantenha o servidor YOLO (:8090) ativo para que o AGV detecte o cubo durante a missão.",
+                "Keep the YOLO server (:8090) running so the AGV can detect the cube during the mission.",
+              )}
+            </p>
+          )}
           <div className="dashboardActions">
             <motion.button
               whileTap={{ scale: 0.97 }}
@@ -851,12 +1738,20 @@ export default function Dashboard({
               className="dashBtn primary"
               disabled={
                 locked ||
-                fase === "explorando" ||
+                activeMissionPhases.has(fase) ||
                 (real && !data?.exploracao?.pronto)
               }
-              onClick={() => void send("start")}
+              onClick={() => {
+                if (real && !cameraOn) {
+                  setCameraLoaded(false);
+                  setVisionError("");
+                  setCameraNonce(Date.now());
+                  setCameraOn(true);
+                }
+                void send("start");
+              }}
             >
-              {tr("Iniciar exploração", "Start exploration")}
+              {tr("Iniciar missão", "Start mission")}
             </motion.button>
             <motion.button
               whileTap={{ scale: 0.97 }}
@@ -873,7 +1768,7 @@ export default function Dashboard({
         <div className="manualPanel">
           <div className="keyHintBar">
             <span>
-              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> {tr("mover", "drive")}
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> {tr("segurar para mover", "hold to drive")}
             </span>
             <span>
               <kbd>Q</kbd><kbd>E</kbd> {tr("garra", "claw")}
@@ -884,11 +1779,11 @@ export default function Dashboard({
             <motion.button
               whileTap={{ scale: 0.94 }}
               type="button"
-              className={`padBtn pad-w${activeKey === "w" ? " isKeyActive" : ""}`}
+              className={`padBtn pad-w${activeKey === "w" || heldDrive === "w" ? " isKeyActive" : ""}`}
               aria-label={tr("Frente", "Forward")}
               aria-keyshortcuts="W"
-              disabled={locked}
-              onClick={() => void send("w")}
+              aria-pressed={heldDrive === "w"}
+              {...driveButtonProps("w")}
             >
               <span>↑</span>
               <small>W</small>
@@ -897,11 +1792,11 @@ export default function Dashboard({
             <motion.button
               whileTap={{ scale: 0.94 }}
               type="button"
-              className={`padBtn pad-a${activeKey === "a" ? " isKeyActive" : ""}`}
+              className={`padBtn pad-a${activeKey === "a" || heldDrive === "a" ? " isKeyActive" : ""}`}
               aria-label={tr("Esquerda", "Left")}
               aria-keyshortcuts="A"
-              disabled={locked}
-              onClick={() => void send("a")}
+              aria-pressed={heldDrive === "a"}
+              {...driveButtonProps("a")}
             >
               <span>←</span>
               <small>A</small>
@@ -913,7 +1808,10 @@ export default function Dashboard({
               className="padBtn pad-stop"
               aria-label={tr("Parar motores", "Stop motors")}
               disabled={!link && real}
-              onClick={() => void send("stop")}
+              onClick={() => {
+                stopHold(false);
+                void send("stop");
+              }}
             >
               <span>■</span>
               <small>STOP</small>
@@ -922,11 +1820,11 @@ export default function Dashboard({
             <motion.button
               whileTap={{ scale: 0.94 }}
               type="button"
-              className={`padBtn pad-d${activeKey === "d" ? " isKeyActive" : ""}`}
+              className={`padBtn pad-d${activeKey === "d" || heldDrive === "d" ? " isKeyActive" : ""}`}
               aria-label={tr("Direita", "Right")}
               aria-keyshortcuts="D"
-              disabled={locked}
-              onClick={() => void send("d")}
+              aria-pressed={heldDrive === "d"}
+              {...driveButtonProps("d")}
             >
               <span>→</span>
               <small>D</small>
@@ -935,11 +1833,11 @@ export default function Dashboard({
             <motion.button
               whileTap={{ scale: 0.94 }}
               type="button"
-              className={`padBtn pad-s${activeKey === "s" ? " isKeyActive" : ""}`}
+              className={`padBtn pad-s${activeKey === "s" || heldDrive === "s" ? " isKeyActive" : ""}`}
               aria-label={tr("Ré", "Reverse")}
               aria-keyshortcuts="S"
-              disabled={locked}
-              onClick={() => void send("s")}
+              aria-pressed={heldDrive === "s"}
+              {...driveButtonProps("s")}
             >
               <span>↓</span>
               <small>S</small>
@@ -977,14 +1875,17 @@ export default function Dashboard({
               {tr("Soltar", "Release")}
             </motion.button>
           </div>
+
+          {imuPanel}
+          {encoderPanel}
         </div>
       )}
 
       {real && mode === "manual" && (
         <p className="dashboardNotice error">
           {tr(
-            "Manual executa passos sem a proteção dos ultrassons. Chassi suspenso no primeiro teste.",
-            "Manual steps bypass ultrasonic protection. Keep chassis lifted for the first test.",
+            "Manual move sem a proteção dos ultrassons. Solte o botão para parar os motores. Chassi suspenso no primeiro teste.",
+            "Manual drive bypasses ultrasonic protection. Release the button to stop the motors. Keep chassis lifted for the first test.",
           )}
         </p>
       )}
@@ -1102,7 +2003,10 @@ export default function Dashboard({
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 className="emergencyStopPill"
-                onClick={() => void send("stop")}
+                onClick={() => {
+                  stopHold(false);
+                  void send("stop");
+                }}
               >
                 <span aria-hidden="true">■</span>
                 {tr("Parada imediata", "Emergency stop")}
@@ -1430,6 +2334,7 @@ export default function Dashboard({
                     </div>
                   </div>
                   {telemetriaTabela}
+                  {encoderPanel}
                 </section>
 
                 <section className="dashboardCard span6">
@@ -1480,6 +2385,7 @@ export default function Dashboard({
                     real={real}
                     expanded
                   />
+                  {imuPanel}
                 </section>
 
                 <section className="dashboardCard span5">
@@ -1493,6 +2399,7 @@ export default function Dashboard({
 
                 <section className="dashboardCard span5">
                   <DrivetrainTelemetry data={data} lang={lang} expanded />
+                  {encoderPanel}
                 </section>
 
                 <section className="dashboardCard span7">
@@ -1577,8 +2484,8 @@ export default function Dashboard({
                       <h2>{tr("Controle do veículo", "Vehicle control")}</h2>
                       <p>
                         {tr(
-                          "Passos discretos, acionamento da garra e parada explícita.",
-                          "Discrete steps, claw actuation and explicit stop.",
+                          "Segure para mover, acione a garra ou pare imediatamente.",
+                          "Hold to drive, actuate the claw or stop immediately.",
                         )}
                       </p>
                     </div>

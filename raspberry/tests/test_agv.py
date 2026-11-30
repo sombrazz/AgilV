@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 from agilv_pi.cli import argumentos, executar
 from agilv_pi.configuracao import PADRAO, carregar, pendencias, validar
 from agilv_pi.controle import Bloqueado, Controle
-from agilv_pi.hardware import Garra, Leitura, Mpu6050, PonteH, Ultrassom
+from agilv_pi.hardware import Encoder, Garra, Leitura, Mpu6050, PonteH, Ultrassom, Ultrassons
 
 
 class ConfiguracaoTest(unittest.TestCase):
@@ -27,13 +27,13 @@ class ConfiguracaoTest(unittest.TestCase):
 class HardwareTest(unittest.TestCase):
     def test_pwm_nos_inputs_quando_houver_jumpers(self):
         cfg = carregar(PADRAO)["ponte_h"]
-        cfg["habilitacao"] = "jumpers"
+        cfg.update(habilitacao="jumpers", canal_esquerdo="A", inverter_esquerdo=False, inverter_direito=False)
         gpio = Mock()
         ponte = PonteH(gpio, 0, cfg)
         ponte.pulso(0.3, -0.25, 0.2)
         self.assertEqual(gpio.tx_pwm.call_args_list, [
             call(0, 5, 500, 30, 0, 100),
-            call(0, 1, 500, 25, 0, 100),
+            call(0, cfg["in4"], 500, 25, 0, 100),
         ])
 
     def test_pulso_registra_ultima_potencia_por_lado(self):
@@ -45,13 +45,62 @@ class HardwareTest(unittest.TestCase):
         ponte.parar()
         self.assertEqual(ponte.ultimas, {"esquerda": 0.0, "direita": 0.0})
 
+    def test_dirigir_usa_pwm_continuo_sem_reiniciar_na_mesma_potencia(self):
+        cfg = carregar(PADRAO)["ponte_h"]
+        cfg.update(habilitacao="jumpers", canal_esquerdo="A", inverter_esquerdo=False, inverter_direito=False)
+        gpio = Mock()
+        ponte = PonteH(gpio, 0, cfg)
+        ponte.dirigir(0.35, 0.35)
+        self.assertEqual(gpio.tx_pwm.call_args_list, [
+            call(0, 5, 500, 35.0, 0, 0),
+            call(0, 7, 500, 35.0, 0, 0),
+        ])
+        gpio.tx_pwm.reset_mock()
+        ponte.dirigir(0.35, 0.35)
+        gpio.tx_pwm.assert_not_called()
+        ponte.dirigir(-0.35, 0.35)
+        self.assertEqual(gpio.tx_pwm.call_args_list, [
+            call(0, 6, 500, 35.0, 0, 0),
+        ])
+        ponte.parar()
+        self.assertEqual(ponte.ultimas, {"esquerda": 0.0, "direita": 0.0})
+
+    def test_dirigir_em_potencia_maxima_usa_nivel_alto_continuo(self):
+        cfg = carregar(PADRAO)["ponte_h"]
+        cfg.update(habilitacao="jumpers", canal_esquerdo="A", inverter_esquerdo=False, inverter_direito=False)
+        gpio = Mock()
+        ponte = PonteH(gpio, 0, cfg)
+        gpio.gpio_write.reset_mock()
+        ponte.dirigir(1.0, -1.0)
+        gpio.tx_pwm.assert_not_called()
+        self.assertEqual(gpio.gpio_write.call_args_list[-2:], [
+            call(0, 5, 1),
+            call(0, cfg["in4"], 1),
+        ])
+
+    def test_pwm_limita_duty_entre_6_e_94_porcento_evitando_bad_pwm_micros(self):
+        cfg = carregar(PADRAO)["ponte_h"]
+        cfg.update(habilitacao="jumpers", canal_esquerdo="A", inverter_esquerdo=False, inverter_direito=False)
+        gpio = Mock()
+        ponte = PonteH(gpio, 0, cfg)
+        ponte.pulso(0.97, -0.02, 0.1)
+        self.assertEqual(gpio.tx_pwm.call_args_list, [
+            call(0, 5, 500, 94.0, 0, 50),
+            call(0, cfg["in4"], 500, 6.0, 0, 50),
+        ])
+        gpio.tx_pwm.reset_mock()
+        gpio.gpio_write.reset_mock()
+        ponte.dirigir(0.97, 1.0)
+        gpio.tx_pwm.assert_called_once_with(0, 5, 500, 94.0, 0, 0)
+        self.assertEqual(gpio.gpio_write.call_args_list[-1], call(0, 7, 1))
+
     def test_pwm_nos_enables_e_direcao_conforme_calibracao(self):
         cfg = carregar(PADRAO)["ponte_h"]
         cfg.update(habilitacao="gpio", ena=17, enb=27, canal_esquerdo="B", inverter_esquerdo=True)
         gpio = Mock()
         ponte = PonteH(gpio, 0, cfg)
         ponte.pulso(0.3, 0, 0.1)
-        gpio.gpio_write.assert_called_with(0, 1, 1)
+        gpio.gpio_write.assert_called_with(0, cfg["in4"], 1)
         gpio.tx_pwm.assert_called_once_with(0, 27, 500, 30, 0, 50)
 
     def test_retorno_de_erro_no_segundo_motor_para_os_dois(self):
@@ -99,14 +148,16 @@ class HardwareTest(unittest.TestCase):
         with ExitStack() as recursos:
             sensor = Ultrassom(gpio, 0, recursos, 17, 27)
 
-            def gerar_eco(*_):
-                sensor._borda(0, 27, 1, 2_000_000)
-                sensor._borda(0, 27, 0, 3_000_000)
+            def gerar_eco(_chip, pino, nivel):
+                if pino == 17 and nivel == 0:
+                    sensor._borda(0, 27, 1, 2_000_000)
+                    sensor._borda(0, 27, 0, 3_000_000)
 
-            gpio.tx_pulse.side_effect = gerar_eco
+            gpio.gpio_write.side_effect = gerar_eco
             leitura = sensor.medir()
             self.assertEqual(leitura.estado, "ok")
             self.assertAlmostEqual(leitura.cm, 17.15)
+            gpio.tx_pulse.assert_not_called()
 
     def test_mpu6050_le_aceleracao_e_giro_com_sinal(self):
         gpio = Mock(i2c_read_byte_data=Mock(return_value=0x68))
@@ -116,6 +167,51 @@ class HardwareTest(unittest.TestCase):
             leitura = Mpu6050(gpio, recursos, carregar(PADRAO)["imu"]).ler()
         self.assertEqual(leitura["acel_g"], [0, -1, 1])
         self.assertEqual(leitura["giro_graus_s"], [-1, 0, 2])
+
+    def test_encoder_ativa_pull_up_e_debounce(self):
+        gpio = Mock()
+        with ExitStack() as recursos:
+            enc = Encoder(gpio, 0, recursos, {"gpio": 13, "pulsos_por_volta": None})
+            gpio.gpio_claim_alert.assert_called_once_with(0, 13, gpio.RISING_EDGE, gpio.SET_PULL_UP)
+            gpio.gpio_set_debounce_micros.assert_called_once_with(0, 13, 250)
+            gpio.callback.assert_called_once_with(0, 13, gpio.RISING_EDGE)
+            enc.contar()
+
+    def test_ultrassons_filtra_picos_isolados_sem_atrasar_muito_perto(self):
+        cfg = {
+            "frente": {"trig": None, "echo": None},
+            "esquerda": {"trig": None, "echo": None},
+            "direita": {"trig": None, "echo": None},
+        }
+        with ExitStack() as recursos:
+            leitor = Ultrassons(Mock(), 0, recursos, cfg)
+
+        # 1. Pico isolado de 74 cm entre leituras de ~198 cm nao derruba a mediana
+        saidas = [
+            leitor._filtrar("esquerda", Leitura(1.0 + i * 0.1, "ok", cm))
+            for i, cm in enumerate((198.0, 74.0, 195.0, 198.0, 168.0))
+        ]
+        self.assertEqual(saidas[1].cm, 136.0)
+        self.assertEqual(saidas[2].cm, 195.0)
+        self.assertEqual(saidas[3].cm, 196.5)
+        self.assertEqual(saidas[4].cm, 195.0)
+
+        # 2. Uma falha isolada mantem a mediana recente; falhas consecutivas transitam para o erro real
+        unica_falha = leitor._filtrar("esquerda", Leitura(1.5, "sem pulso de echo"))
+        self.assertEqual(unica_falha.estado, "ok")
+        self.assertEqual(unica_falha.cm, 181.5)
+
+        f1 = leitor._filtrar("esquerda", Leitura(1.6, "fora de alcance"))
+        f2 = leitor._filtrar("esquerda", Leitura(1.7, "fora de alcance"))
+        f3 = leitor._filtrar("esquerda", Leitura(1.8, "fora de alcance"))
+        self.assertEqual(f1.estado, "ok")
+        self.assertEqual(f2.estado, "fora de alcance")
+        self.assertEqual(f3.estado, "fora de alcance")
+
+        # 3. Alerta de proximidade extrema ('muito perto') passa imediatamente
+        perto = leitor._filtrar("esquerda", Leitura(1.9, "muito perto", 1.2))
+        self.assertEqual(perto.estado, "muito perto")
+        self.assertEqual(perto.cm, 1.2)
 
 
 class Relogio:
@@ -168,7 +264,9 @@ class ControleTest(unittest.TestCase):
         self.ultrassons.atual = Mock(side_effect=AssertionError("ultrassom não deve ser lido"))
         with patch("agilv_pi.controle.time", self.relogio):
             self.controle.manual("w", protegido=False)
-        self.ponte.pulso.assert_called_once_with(0.35, 0.35, 0.25)
+        potencia = self.cfg["movimento"]["potencia"]
+        passo = self.cfg["movimento"]["passo_s"]
+        self.ponte.pulso.assert_called_once_with(potencia, potencia, passo)
         self.ponte.parar.assert_called_once()
 
     def test_coleta_confirma_tres_leituras_em_reposo(self):
@@ -207,7 +305,7 @@ class OperacaoTest(unittest.TestCase):
         cfg["ultrassons"] = {
             "frente": {"trig": 21, "echo": 20},
             "esquerda": {"trig": 26, "echo": 19},
-            "direita": {"trig": 16, "echo": 12},
+            "direita": {"trig": 16, "echo": 25},
         }
         validar(cfg)
         gpio = Mock(gpiochip_open=Mock(return_value=0), gpio_read=Mock(return_value=0))
@@ -218,14 +316,14 @@ class OperacaoTest(unittest.TestCase):
             callbacks[pino] = callback
             return Mock()
 
-        def gerar_eco(chip, trig, alto, baixo, *_):
-            if alto and baixo:
-                echo = echos[trig]
+        def gerar_eco(chip, pino, nivel):
+            if nivel == 0 and pino in echos:
+                echo = echos[pino]
                 callbacks[echo](chip, echo, 1, 2_000_000)
                 callbacks[echo](chip, echo, 0, 7_000_000)
 
         gpio.callback.side_effect = registrar
-        gpio.tx_pulse.side_effect = gerar_eco
+        gpio.gpio_write.side_effect = gerar_eco
         with (
             patch.dict(sys.modules, {"lgpio": gpio}),
             patch("builtins.input", side_effect=("w", "abrir", "sair")),

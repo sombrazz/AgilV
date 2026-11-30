@@ -33,6 +33,8 @@ def main():
     os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / ".runtime/yolo"))
     os.environ.setdefault("YOLO_AUTOINSTALL", "false")
     sys.path.insert(0, str(servidor.parent))
+    if not any(arg == "--fonte" or arg.startswith("--fonte=") or arg == "--usb" or arg.startswith("--usb=") for arg in extras):
+        extras = ["--fonte", "http://agilz.local:8000/stream.mjpg", *extras]
     sys.argv = [str(servidor), "--modelo", str(modelo), *extras]
     runpy.run_path(str(servidor), run_name="__main__")
 

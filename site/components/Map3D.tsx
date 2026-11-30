@@ -28,6 +28,7 @@ import {
   Vector3,
 } from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import type { DistanceTelemetry } from "./Arena";
 import type { Cell, Frame, Lang, Range } from "./simulation";
 
 type CameraPreset = "iso" | "top" | "follow";
@@ -39,6 +40,7 @@ type Map3DProps = {
   cubeEstimated?: boolean;
   lang?: Lang;
   trail: boolean;
+  distance?: DistanceTelemetry | null;
   fallback?: ReactNode;
 };
 
@@ -47,12 +49,15 @@ type SceneProps = {
   cube: Cell | null;
   lang: Lang;
   trail: boolean;
+  distance: DistanceTelemetry | null;
   showSonar: boolean;
   showWireframe: boolean;
   preset: CameraPreset;
   resetToken: number;
   originLabelRef: React.RefObject<HTMLDivElement | null>;
   cubeLabelRef: React.RefObject<HTMLDivElement | null>;
+  distLabelRef: React.RefObject<HTMLDivElement | null>;
+  showDistLabel: boolean;
 };
 
 type Bounds = {
@@ -751,6 +756,76 @@ function EngineeringGrid({
   );
 }
 
+function formatCm(value: number, en: boolean) {
+  return `${value.toLocaleString(en ? "en" : "pt-BR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })} cm`;
+}
+
+function DistanceRuler3D({
+  originCm,
+  pose,
+  bounds,
+  zeroed,
+}: {
+  originCm: [number, number];
+  pose: [number, number, number];
+  bounds: Bounds;
+  zeroed: boolean;
+}) {
+  const geomRef = useRef<BufferGeometry>(null);
+  const sx = originCm[0] - bounds.centerX * CELL_SIZE;
+  const sz = -originCm[1] + bounds.centerY * CELL_SIZE;
+  const rx = pose[0] - bounds.centerX * CELL_SIZE;
+  const rz = -pose[1] + bounds.centerY * CELL_SIZE;
+  const dist = Math.hypot(pose[0] - originCm[0], pose[1] - originCm[1]);
+
+  const positions = useMemo(() => {
+    if (dist < 3) return new Float32Array(0);
+    const dash = 3.0;
+    const gap = 2.2;
+    const step = dash + gap;
+    const dx = rx - sx;
+    const dz = rz - sz;
+    const len = Math.hypot(dx, dz);
+    if (len < 1) return new Float32Array(0);
+    const ux = dx / len;
+    const uz = dz / len;
+    const verts: number[] = [];
+    for (let t = 0; t < len; t += step) {
+      const tEnd = Math.min(len, t + dash);
+      verts.push(sx + ux * t, 0.85, sz + uz * t);
+      verts.push(sx + ux * tEnd, 0.85, sz + uz * tEnd);
+    }
+    return new Float32Array(verts);
+  }, [dist, rx, rz, sx, sz]);
+
+  useLayoutEffect(() => {
+    geomRef.current?.computeBoundingSphere();
+  }, [positions]);
+
+  if (!zeroed && positions.length === 0) return null;
+  return (
+    <group>
+      {zeroed && (
+        <mesh position={[sx, 0.36, sz]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[2.6, 3.3, 24]} />
+          <meshBasicMaterial color="#79dec9" side={DoubleSide} transparent opacity={0.8} />
+        </mesh>
+      )}
+      {positions.length >= 6 && (
+        <lineSegments>
+          <bufferGeometry key={positions.length} ref={geomRef}>
+            <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+          </bufferGeometry>
+          <lineBasicMaterial color="#ece8df" transparent opacity={0.55} />
+        </lineSegments>
+      )}
+    </group>
+  );
+}
+
 function LabelProjector({
   originX,
   originZ,
@@ -758,6 +833,10 @@ function LabelProjector({
   bounds,
   originLabelRef,
   cubeLabelRef,
+  robotPosRef,
+  hasPose,
+  showDistLabel,
+  distLabelRef,
 }: {
   originX: number;
   originZ: number;
@@ -765,6 +844,10 @@ function LabelProjector({
   bounds: Bounds;
   originLabelRef: React.RefObject<HTMLDivElement | null>;
   cubeLabelRef: React.RefObject<HTMLDivElement | null>;
+  robotPosRef: React.RefObject<Vector3>;
+  hasPose: boolean;
+  showDistLabel: boolean;
+  distLabelRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const { camera, size } = useThree();
   const vec = useMemo(() => new Vector3(), []);
@@ -798,6 +881,16 @@ function LabelProjector({
         CUBE_SIZE + 8,
         -(cube[1] - bounds.centerY) * CELL_SIZE,
       );
+    }
+    if (hasPose && showDistLabel) {
+      projectToDom(
+        distLabelRef.current,
+        robotPosRef.current.x,
+        12.5,
+        robotPosRef.current.z,
+      );
+    } else if (distLabelRef.current) {
+      distLabelRef.current.style.opacity = "0";
     }
   });
 
@@ -892,12 +985,15 @@ function Scene({
   cube,
   cubeEstimated,
   trail,
+  distance,
   showSonar,
   showWireframe,
   preset,
   resetToken,
   originLabelRef,
   cubeLabelRef,
+  distLabelRef,
+  showDistLabel,
 }: Omit<SceneProps, "lang"> & { cubeEstimated: boolean }) {
   const bounds = useMemo(() => boundsFor(data, cube), [cube, data]);
   const pose = data?.pose ?? null;
@@ -938,6 +1034,10 @@ function Scene({
         bounds={bounds}
         originLabelRef={originLabelRef}
         cubeLabelRef={cubeLabelRef}
+        robotPosRef={robotPosRef}
+        hasPose={!!pose}
+        showDistLabel={showDistLabel}
+        distLabelRef={distLabelRef}
       />
 
       {data && (
@@ -950,6 +1050,15 @@ function Scene({
           />
           {trail && <Trail3D path={data.path} bounds={bounds} />}
         </>
+      )}
+
+      {pose && distance && (
+        <DistanceRuler3D
+          originCm={distance.originCm}
+          pose={pose}
+          bounds={bounds}
+          zeroed={distance.zeroed}
+        />
       )}
 
       {cube && (
@@ -1009,6 +1118,7 @@ export default function Map3D({
   cubeEstimated = false,
   lang = "pt",
   trail,
+  distance = null,
   fallback,
 }: Map3DProps) {
   const selectedCube = cube !== undefined ? cube : data?.cube ?? null;
@@ -1022,6 +1132,7 @@ export default function Map3D({
   const canvasElement = useRef<HTMLCanvasElement | null>(null);
   const originLabelRef = useRef<HTMLDivElement | null>(null);
   const cubeLabelRef = useRef<HTMLDivElement | null>(null);
+  const distLabelRef = useRef<HTMLDivElement | null>(null);
 
   const captureCanvas = useCallback((element: HTMLCanvasElement | null) => {
     canvasElement.current = element;
@@ -1047,6 +1158,12 @@ export default function Map3D({
   const showFallback = webgl === false || failed;
   const en = lang === "en";
   const tr = (pt: string, eng: string) => (en ? eng : pt);
+  const pose = data?.pose ?? null;
+  const showDistLabel = Boolean(
+    pose && distance && distance.traveledCm >= 0.5 && Math.hypot(pose[0], pose[1]) >= 10,
+  );
+  const cmScale = (value: number) =>
+    value.toLocaleString(en ? "en" : "pt-BR", { maximumFractionDigits: 2 });
 
   const note = en
     ? "Conceptual obstacle height: 15 cm; cube: 11.5 cm. Ultrasonic sensing does not measure height. Grid: 15 cm / cell."
@@ -1145,12 +1262,15 @@ export default function Map3D({
                 cube={selectedCube}
                 cubeEstimated={cubeEstimated}
                 trail={trail}
+                distance={distance}
                 showSonar={showSonar}
                 showWireframe={showWireframe}
                 preset={preset}
                 resetToken={resetToken}
                 originLabelRef={originLabelRef}
                 cubeLabelRef={cubeLabelRef}
+                distLabelRef={distLabelRef}
+                showDistLabel={showDistLabel}
               />
             </Canvas>
           </CanvasBoundary>
@@ -1168,6 +1288,29 @@ export default function Map3D({
               <div ref={cubeLabelRef} className="arenaViewCubeLabel map3dProjectedLabel">
                 {resolvedLabel}
               </div>
+            )}
+            <div ref={distLabelRef} className="arenaViewDistLabel map3dProjectedLabel">
+              {distance ? `${formatCm(distance.traveledCm, en)} · ${distance.deltaTicks}p` : ""}
+            </div>
+          </div>
+        )}
+
+        {/* Distance & encoder HUD telemetry inside 3D viewport (shown in WebGL & fallback) */}
+        {data && distance && (
+          <div className="mapDistanceHud" aria-hidden="true">
+            <span className="mapDistanceMain">
+              {tr("DIST.", "DIST.")} <b>{formatCm(distance.traveledCm, en)}</b>
+            </span>
+            <span>
+              {tr("RETA", "CHORD")} <b>{formatCm(distance.straightCm, en)}</b>
+            </span>
+            <span>
+              Δ<b>{distance.deltaTicks}</b>p
+            </span>
+            {distance.cmPerPulse != null && (
+              <span>
+                <b>{cmScale(distance.cmPerPulse)}</b> cm/p
+              </span>
             )}
           </div>
         )}

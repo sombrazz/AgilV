@@ -57,31 +57,42 @@ def handler_for(output):
     return Handler
 
 
+class ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--fps", type=int, default=15)
+    parser.add_argument("--rotacao", type=int, choices=(0, 180), default=180,
+                        help="Rotacao da imagem em graus (padrao: 180 para camera invertida)")
     parser.add_argument("--usb", type=int, help="Indice de uma webcam USB; padrao: camera CSI")
     args = parser.parse_args()
     if min(args.width, args.height, args.fps) <= 0 or not 1 <= args.port <= 65535:
         parser.error("Resolucao, FPS e porta invalidos.")
+    virar_180 = args.rotacao == 180
     output = Frames()
     camera = None
     stop = threading.Event()
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), handler_for(output))
+    server = ReusableHTTPServer(("0.0.0.0", args.port), handler_for(output))
     server.daemon_threads = True
     producer = None
     recording = False
     try:
         if args.usb is None:
+            from libcamera import Transform
             from picamera2 import Picamera2
             from picamera2.encoders import JpegEncoder
             from picamera2.outputs import FileOutput
             camera = Picamera2()
             camera.configure(camera.create_video_configuration(
-                main={"size": (args.width, args.height)}, controls={"FrameRate": args.fps}))
+                main={"size": (args.width, args.height)},
+                controls={"FrameRate": args.fps},
+                transform=Transform(hflip=virar_180, vflip=virar_180),
+            ))
             camera.start_recording(JpegEncoder(), FileOutput(output))
             recording = True
         else:
@@ -99,6 +110,8 @@ def main():
                     if not ok:
                         print("Webcam parou de enviar imagens.", flush=True)
                         return
+                    if virar_180:
+                        frame = cv2.rotate(frame, cv2.ROTATE_180)
                     ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     if ok:
                         output.write(jpeg.tobytes())

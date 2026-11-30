@@ -3,14 +3,107 @@ import argparse
 import json
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import cv2
+import numpy as np
 
 from camera_source import LatestCamera
 from detector import TRAINED_MODEL, annotate_image, infer, load_trained_model
+
+
+LIMIAR_PISTA_MIN = 0.28
+
+
+def cubo_colorido_no_piso(frame, item, limiar, *, exigir_cor_forte=False):
+    """Aceita apenas cubos coloridos coerentes com o horizonte, escala no piso e cor HSV."""
+    forma = str(item.get("forma", "")).lower()
+    orig = str(item.get("classe_original", "")).lower()
+    if forma not in ("cubo", "cube") and orig not in ("cubo", "cube"):
+        return False
+    if float(item.get("confianca", 0.0)) <= limiar:
+        return False
+
+    h, w = frame.shape[:2]
+    if h <= 0 or w <= 0:
+        return False
+    bbox = item.get("bbox")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return False
+    x1, y1, x2, y2 = (int(round(float(v))) for v in bbox)
+    x1 = max(0, min(w - 1, x1))
+    y1 = max(0, min(h - 1, y1))
+    x2 = max(0, min(w, x2))
+    y2 = max(0, min(h, y2))
+    bw = x2 - x1
+    bh = y2 - y1
+    if bw < 8 or bh < 8:
+        return False
+
+    y1_rel = y1 / h
+    y2_rel = y2 / h
+    cy_rel = ((y1 + y2) * 0.5) / h
+    min_y1 = 0.24 if y2_rel >= 0.76 else 0.30
+    if y1_rel < min_y1 or not (0.20 <= cy_rel <= 0.86):
+        return False
+
+    aspect = bw / bh
+    max_aspect = 2.10 if y2_rel >= 0.58 else 1.65
+    if not (0.52 <= aspect <= max_aspect):
+        return False
+
+    tam_rel = max(bw / w, bh / h)
+    area_rel = (bw * bh) / (w * h)
+    max_tam_rel = min(0.46, 0.13 + max(0.0, y2_rel - 0.38) * 0.90)
+    if not (0.0007 <= area_rel <= 0.38) or tam_rel > max_tam_rel:
+        return False
+    if y2_rel > 0.66 and tam_rel < 0.045:
+        return False
+
+    px = int(bw * 0.15)
+    py = int(bh * 0.15)
+    cx1 = min(x2 - 1, max(x1, x1 + px))
+    cy1 = min(y2 - 1, max(y1, y1 + py))
+    cx2 = max(cx1 + 1, min(x2, x2 - px))
+    cy2 = max(cy1 + 1, min(y2, y2 - py))
+    crop = frame[y1:y2, x1:x2] if (cx2 - cx1) < 4 or (cy2 - cy1) < 4 else frame[cy1:cy2, cx1:cx2]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    s_p75 = float(np.percentile(hsv[:, :, 1], 75))
+    v_med = float(hsv[:, :, 2].mean())
+    min_s = 36.0 if v_med < 95.0 else (46.0 if v_med >= 170.0 else 42.0)
+    if exigir_cor_forte:
+        min_s += 8.0
+    return v_med >= 22.0 and s_p75 >= min_s
+
+
+def anotar_pistas(image, pistas):
+    """Desenha marcacoes discretas em ambar para pistas distantes (>= 28%)."""
+    if not pistas:
+        return image
+    out = image.copy()
+    cor = (80, 200, 245)
+    for item in pistas:
+        bbox = item.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
+        x1, y1, x2, y2 = (int(round(float(v))) for v in bbox)
+        pct = int(round(float(item.get("confianca", 0.0)) * 100))
+        cv2.rectangle(out, (x1, y1), (x2, y2), cor, 1)
+        cv2.putText(
+            out,
+            f"pista {pct}%",
+            (x1, max(14, y1 - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.46,
+            cor,
+            1,
+            cv2.LINE_AA,
+        )
+    return out
 
 
 def encode_jpeg(image):
@@ -23,14 +116,17 @@ def encode_jpeg(image):
 class Saida:
     """Latest annotated frame and its detections, safe for concurrent readers."""
 
-    def __init__(self, modelo):
+    def __init__(self, modelo, conf=0.70):
         self.condition = threading.Condition()
         self.jpeg = None
         self.sequence = 0
+        self.conf = round(float(conf), 2)
         self.estado = {
             "pronto": False,
             "erro": None,
             "modelo": Path(modelo).name,
+            "conf": self.conf,
+            "somente_cubo": True,
             "timestamp": 0.0,
             "idade_s": None,
             "largura": 0,
@@ -38,9 +134,23 @@ class Saida:
             "fps_camera": 0.0,
             "fps_deteccao": 0.0,
             "deteccoes": [],
+            "pistas": [],
         }
 
-    def publicar(self, jpeg, timestamp, deteccoes, largura, altura, fps_camera, fps_deteccao):
+    def obter_conf(self):
+        with self.condition:
+            return self.conf
+
+    def atualizar_conf(self, conf):
+        valor = round(float(conf), 2)
+        if not 0.05 <= valor <= 0.99:
+            raise ValueError("Confianca deve estar entre 0.05 e 0.99.")
+        with self.condition:
+            self.conf = valor
+            self.estado["conf"] = valor
+            return valor
+
+    def publicar(self, jpeg, timestamp, deteccoes, largura, altura, fps_camera, fps_deteccao, pistas=None):
         with self.condition:
             self.jpeg = jpeg
             self.sequence += 1
@@ -53,6 +163,7 @@ class Saida:
                 fps_camera=round(fps_camera, 1),
                 fps_deteccao=round(fps_deteccao, 1),
                 deteccoes=deteccoes,
+                pistas=list(pistas or []),
             )
             self.condition.notify_all()
 
@@ -70,62 +181,133 @@ class Saida:
 
 
 class Servico:
-    def __init__(self, fonte, modelo, conf, imgsz, saida):
+    def __init__(self, fonte, modelo, conf, imgsz, saida, api_pi=None):
         self.fonte, self.modelo, self.conf, self.imgsz = fonte, modelo, conf, imgsz
         self.saida = saida
+        self.api_pi = api_pi
         self.parar = threading.Event()
         self.camera = None
         self.worker = None
+        self.pusher = None
 
     def iniciar(self):
-        self.camera = LatestCamera(self.fonte).start()
         self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
+        if self.api_pi:
+            self.pusher = threading.Thread(target=self._push_visao, daemon=True)
+            self.pusher.start()
+
+    def _push_visao(self):
+        sequencia = -1
+        ultimo_envio = 0.0
+        while not self.parar.is_set():
+            with self.saida.condition:
+                novo = self.saida.condition.wait_for(
+                    lambda: self.parar.is_set() or self.saida.sequence != sequencia,
+                    timeout=0.5,
+                )
+                if self.parar.is_set():
+                    return
+                if not novo:
+                    continue
+                _, sequencia, estado = self.saida.instantaneo()
+            if not estado.get("pronto"):
+                continue
+            agora = time.monotonic()
+            if agora - ultimo_envio < 0.10:
+                continue
+            ultimo_envio = agora
+            payload = json.dumps({
+                "pronto": True,
+                "sequencia": sequencia,
+                "timestamp": estado.get("timestamp"),
+                "largura": estado.get("largura", 640),
+                "altura": estado.get("altura", 480),
+                "conf": estado.get("conf"),
+                "deteccoes": estado.get("deteccoes", []),
+                "pistas": estado.get("pistas", []),
+            }, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            req = urllib.request.Request(
+                self.api_pi,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=0.6) as resp:
+                    resp.read()
+            except Exception:
+                pass
 
     def _run(self):
-        camera = self.camera
         try:
-            limite = time.monotonic() + 20
-            while not self.parar.is_set():
-                frame, _, _, _, erro = camera.snapshot()
-                if erro:
-                    raise RuntimeError(erro)
-                if frame is not None:
-                    break
-                if time.monotonic() >= limite:
-                    raise RuntimeError("A camera nao entregou imagens em 20 segundos.")
-                self.parar.wait(0.02)
-            if self.parar.is_set():
-                return
             import torch
 
             device = "0" if torch.cuda.is_available() else "cpu"
             model = load_trained_model(self.modelo)
-            args = SimpleNamespace(backend="treinado", conf=self.conf, imgsz=self.imgsz)
-            ultima = -1
-            while not self.parar.is_set():
-                frame, timestamp, sequencia, fps_camera, erro = camera.snapshot()
-                if erro:
-                    raise RuntimeError(erro)
-                if frame is None or sequencia == ultima:
-                    self.parar.wait(0.01)
-                    continue
-                ultima = sequencia
-                deteccoes, _, fps = infer(model, frame, timestamp, args, device)
-                jpeg = encode_jpeg(annotate_image(frame, deteccoes))
-                altura, largura = frame.shape[:2]
-                self.saida.publicar(jpeg, timestamp, deteccoes, largura, altura,
-                                    fps_camera, fps)
         except Exception as exc:
             self.saida.falhar(str(exc))
-        finally:
-            camera.close()
-            self.camera = None
+            return
+
+        args = SimpleNamespace(backend="treinado", conf=self.saida.obter_conf(), imgsz=self.imgsz)
+        while not self.parar.is_set():
+            camera = None
+            try:
+                camera = LatestCamera(self.fonte).start()
+                self.camera = camera
+                limite = time.monotonic() + 20
+                while not self.parar.is_set():
+                    frame, _, _, _, erro = camera.snapshot()
+                    if erro:
+                        raise RuntimeError(erro)
+                    if frame is not None:
+                        break
+                    if time.monotonic() >= limite:
+                        raise RuntimeError("A camera nao entregou imagens em 20 segundos.")
+                    self.parar.wait(0.02)
+                ultima = -1
+                while not self.parar.is_set():
+                    frame, timestamp, sequencia, fps_camera, erro = camera.snapshot()
+                    if erro:
+                        raise RuntimeError(erro)
+                    if frame is None or sequencia == ultima:
+                        self.parar.wait(0.01)
+                        continue
+                    ultima = sequencia
+                    limiar = self.saida.obter_conf()
+                    args.conf = min(limiar, LIMIAR_PISTA_MIN)
+                    brutas, _, fps = infer(model, frame, timestamp, args, device)
+                    deteccoes = [
+                        item for item in brutas
+                        if cubo_colorido_no_piso(frame, item, limiar)
+                    ]
+                    pistas = [
+                        item for item in brutas
+                        if float(item.get("confianca", 0.0)) <= limiar
+                        and cubo_colorido_no_piso(frame, item, LIMIAR_PISTA_MIN, exigir_cor_forte=True)
+                    ]
+                    anotada = anotar_pistas(annotate_image(frame, deteccoes), pistas)
+                    jpeg = encode_jpeg(anotada)
+                    altura, largura = frame.shape[:2]
+                    self.saida.publicar(jpeg, timestamp, deteccoes, largura, altura,
+                                        fps_camera, fps, pistas=pistas)
+            except Exception as exc:
+                self.saida.falhar(str(exc))
+            finally:
+                if camera is not None:
+                    camera.close()
+                self.camera = None
+            if not self.parar.is_set():
+                self.parar.wait(1.5)
 
     def fechar(self):
         self.parar.set()
+        with self.saida.condition:
+            self.saida.condition.notify_all()
         if self.worker is not None:
             self.worker.join(timeout=10)
+        if self.pusher is not None:
+            self.pusher.join(timeout=2)
 
 
 def handler_for(saida):
@@ -133,7 +315,7 @@ def handler_for(saida):
         def cors(self):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
         def json(self, status, obj):
             body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -157,6 +339,26 @@ def handler_for(saida):
             self.cors()
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        def do_POST(self):
+            rota = self.path.split("?", 1)[0]
+            if rota != "/config":
+                return self.json(404, {"error": "Rota indisponivel."})
+            try:
+                tamanho = int(self.headers.get("Content-Length", 0))
+                if not 0 < tamanho <= 256:
+                    raise ValueError("Tamanho invalido.")
+                corpo = json.loads(self.rfile.read(tamanho))
+                if "conf" in corpo:
+                    valor = float(corpo["conf"])
+                elif "conf_pct" in corpo:
+                    valor = float(corpo["conf_pct"]) / 100.0
+                else:
+                    raise ValueError("Informe conf ou conf_pct.")
+                conf = saida.atualizar_conf(valor)
+            except (ValueError, KeyError, TypeError) as exc:
+                return self.json(400, {"error": str(exc)})
+            self.json(200, {"ok": True, "conf": conf})
 
         def do_GET(self):
             rota = self.path.split("?", 1)[0]
@@ -218,10 +420,12 @@ def main():
                      help="URL MJPEG/RTSP do Raspberry ou indice da camera USB")
     cli.add_argument("--usb", type=int, help="Abre uma camera USB local em vez da URL")
     cli.add_argument("--modelo", type=Path, default=TRAINED_MODEL)
-    cli.add_argument("--conf", type=float, default=0.35)
+    cli.add_argument("--conf", type=float, default=0.70)
     cli.add_argument("--imgsz", type=int, default=640)
-    cli.add_argument("--bind", default="127.0.0.1")
+    cli.add_argument("--bind", default="0.0.0.0")
     cli.add_argument("--porta", type=int, default=8090)
+    cli.add_argument("--api-pi", default=None,
+                     help="URL /api/visao do painel no Pi (padrao: deriva da --fonte na porta 8080)")
     args = cli.parse_args()
     if not 0 < args.conf <= 1:
         cli.error("--conf deve estar entre 0 e 1.")
@@ -235,8 +439,14 @@ def main():
     if not args.modelo.is_file():
         cli.error(f"Pesos nao encontrados: {args.modelo}")
 
-    saida = Saida(args.modelo)
-    servico = Servico(fonte, args.modelo, args.conf, args.imgsz, saida)
+    api_pi = args.api_pi
+    if api_pi is None and isinstance(fonte, str):
+        parsed = urlparse(fonte)
+        if parsed.hostname:
+            api_pi = f"http://{parsed.hostname}:8080/api/visao"
+
+    saida = Saida(args.modelo, args.conf)
+    servico = Servico(fonte, args.modelo, args.conf, args.imgsz, saida, api_pi=api_pi)
     servidor = ThreadingHTTPServer((args.bind, args.porta), handler_for(saida))
     servidor.daemon_threads = True
     try:

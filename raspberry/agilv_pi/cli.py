@@ -8,6 +8,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from .calibracao_imu import executar_cli_calibracao
 from .configuracao import DIRECOES, PADRAO, carregar, inteiro, numero, pendencias
 from .controle import Bloqueado, COMANDOS, Controle
 from .hardware import Encoder, Garra, Mpu6050, PonteH, Ultrassons, abrir_gpio, distancias
@@ -39,6 +40,9 @@ def argumentos(argv):
     servo = comandos.add_parser("teste-servo", help="Aciona um servo por vez para calibração.")
     servo.add_argument("lado", choices=("esquerdo", "direito"))
     servo.add_argument("pulso_us", type=int)
+
+    cal_imu = comandos.add_parser("calibrar-imu", help="Auto-calibra o MPU-6050 com instruções guiadas.")
+    cal_imu.add_argument("--rapido", action="store_true", help="Apenas zera o viés em repouso plano.")
     return cli.parse_args(argv)
 
 
@@ -153,6 +157,9 @@ def executar(args, cfg):
         elif comando == "sensores":
             imu = None if args.sem_imu else Mpu6050(gpio, recursos, cfg["imu"])
             mostrar_sensores(ultrassons, encoder, imu, args.amostras)
+        elif comando == "calibrar-imu":
+            imu = Mpu6050(gpio, recursos, cfg["imu"])
+            return executar_cli_calibracao(imu, args.config, args.rapido)
     return 0
 
 

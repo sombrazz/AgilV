@@ -26,3 +26,6 @@ train/runs/*/weights/
 train/3D shapes.v2i.yolov8/train/
 train/3D shapes.v2i.yolov8/valid/
 train/3D shapes.v2i.yolov8/test/
+train/cubes_unified/train/
+train/cubes_unified/valid/
+train/cubes_unified/test/

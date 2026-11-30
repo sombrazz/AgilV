@@ -99,9 +99,19 @@ def validar(cfg):
     inteiro(imu["barramento"], "imu.barramento", 1, 255)
     if type(imu["endereco"]) is not int or imu["endereco"] not in (0x68, 0x69):
         raise ValueError("imu.endereco deve ser 104 (0x68) ou 105 (0x69).")
+    inteiro(imu.get("eixo_giro", 2), "imu.eixo_giro", 0, 2)
+    for campo, limite in (("bias_giro", 50), ("bias_acel", 2)):
+        vetor = imu.get(campo)
+        if vetor is not None:
+            if not isinstance(vetor, list) or len(vetor) != 3:
+                raise ValueError(f"imu.{campo} precisa de 3 valores [x, y, z].")
+            for v in vetor:
+                numero(v, f"imu.{campo}", -limite, limite)
+    if type(imu.get("estabilizar_reto", True)) is not bool:
+        raise ValueError("imu.estabilizar_reto deve ser true ou false.")
 
     mov, coleta = cfg["movimento"], cfg["coleta"]
-    numero(mov["potencia"], "movimento.potencia", 0.10, 0.65)
+    numero(mov["potencia"], "movimento.potencia", 0.10, 1.0)
     numero(mov["passo_s"], "movimento.passo_s", 0.05, 0.5)
     numero(mov["folga_frente_cm"], "movimento.folga_frente_cm", 5, 350)
     numero(mov["folga_lateral_cm"], "movimento.folga_lateral_cm", 5, 350)
@@ -126,7 +136,7 @@ def validar(cfg):
     sinal = tabuleiro.get("sinal_giro", 1)
     if type(sinal) is not int or sinal not in (-1, 1):
         raise ValueError("tabuleiro.sinal_giro deve ser 1 ou -1.")
-    for campo, minimo, maximo in (("cm_por_pulso", 0.0001, 5), ("raio_chassi_cm", 1, 60),
+    for campo, minimo, maximo in (("cm_por_pulso", 0.0001, 25), ("raio_chassi_cm", 1, 60),
                                    ("alcance_garra_cm", 1, 60), ("raio_bloco_cm", 0.5, 25)):
         valor = tabuleiro.get(campo)
         if valor is not None:

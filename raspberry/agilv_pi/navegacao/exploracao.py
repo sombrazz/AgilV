@@ -66,7 +66,7 @@ class MapaExploracao:
 
 
 class Explorador:
-    def __init__(self, controle, raio, ler_pose, marcha, publicar_mapa):
+    def __init__(self, controle, raio, ler_pose, marcha, publicar_mapa, escala=0):
         self.controle, self.raio = controle, raio
         self.publicar_mapa = publicar_mapa
         self.mapa = MapaExploracao()
@@ -78,7 +78,7 @@ class Explorador:
             return ler_pose()
 
         self.ler_pose = pose
-        self.navegador = Navegador(controle, self.mapa, (raio, 0, 0), pose, marcha)
+        self.navegador = Navegador(controle, self.mapa, (raio, 0, 0), pose, marcha, escala=escala)
 
     def medir_frente(self):
         agora = time.monotonic()

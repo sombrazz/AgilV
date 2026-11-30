@@ -15,12 +15,22 @@ const Map3D = dynamic(() => import("./Map3D"), {
 
 type ViewMode = "3d" | "2d" | "split";
 type CubeFrame = Frame & { cube_source?: string | null };
+export type DistanceTelemetry = {
+  traveledCm: number;
+  straightCm: number;
+  originCm: [number, number];
+  deltaTicks: number;
+  cmPerPulse: number | null;
+  zeroed: boolean;
+};
 type ArenaProps = {
   data: Frame | null;
   lang: Lang;
   cube?: Cell | null;
   cubeLabel?: string;
   cubeEstimated?: boolean;
+  distance?: DistanceTelemetry | null;
+  onResetDistance?: () => void;
 };
 type Map2DProps = {
   data: Frame | null;
@@ -29,6 +39,7 @@ type Map2DProps = {
   cubeEstimated: boolean;
   lang: Lang;
   trail: boolean;
+  distance?: DistanceTelemetry | null;
   isometric?: boolean;
   defineGrid?: boolean;
 };
@@ -37,6 +48,13 @@ const WIDTH = 680;
 const HEIGHT = 420;
 const GRID_ID = "agilv-arena-grid";
 const EMPTY_LABEL = "";
+
+function formatCm(value: number, en: boolean) {
+  return `${value.toLocaleString(en ? "en" : "pt-BR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })} cm`;
+}
 
 function cellKey([x, y]: Cell) {
   return `${x},${y}`;
@@ -99,6 +117,7 @@ function Arena2D({
   cubeEstimated,
   lang,
   trail,
+  distance = null,
   isometric = false,
   defineGrid = true,
 }: Map2DProps) {
@@ -109,6 +128,9 @@ function Arena2D({
     : [];
   if (cube) anchors.push(cube);
   if (pose) anchors.push([pose[0] / 15, pose[1] / 15]);
+  if (distance?.zeroed) {
+    anchors.push([distance.originCm[0] / 15, distance.originCm[1] / 15]);
+  }
   if (!anchors.length) anchors.push([-4, -3], [4, 3]);
 
   const cellBounds = anchors.reduce(
@@ -194,6 +216,38 @@ function Arena2D({
   const sortedWalls = data
     ? [...data.walls].sort((a, b) => b[0] + b[1] - (a[0] + a[1]))
     : [];
+
+  const refPt =
+    pose && distance
+      ? xy(distance.originCm[0] / 15, distance.originCm[1] / 15)
+      : null;
+  const robPt = pose ? robotPoint(0, 0) : null;
+  const segPx =
+    refPt && robPt ? Math.hypot(robPt[0] - refPt[0], robPt[1] - refPt[1]) : 0;
+  const distFromOriginPx = robPt
+    ? Math.hypot(robPt[0] - origin[0], robPt[1] - origin[1])
+    : 0;
+  const showChordLine = Boolean(
+    pose && distance && distance.straightCm >= 3 && segPx >= 14 && refPt && robPt,
+  );
+  const showChordLabel = Boolean(
+    showChordLine &&
+      distance &&
+      Math.abs(distance.traveledCm - distance.straightCm) >= 3 &&
+      segPx >= 64,
+  );
+  const showRobotDistPill = Boolean(
+    pose && distance && robPt && distance.traveledCm >= 0.5 && distFromOriginPx >= 26,
+  );
+  const robotPillText =
+    distance && showRobotDistPill
+      ? `${formatCm(distance.traveledCm, en)} · ${distance.deltaTicks}p`
+      : "";
+  const robotPillW = Math.max(66, robotPillText.length * 6.1 + 14);
+  const robotPillX = robPt
+    ? Math.min(Math.max(robPt[0], robotPillW / 2 + 10), WIDTH - robotPillW / 2 - 10)
+    : 0;
+  const robotPillY = robPt ? Math.max(24, robPt[1] - 22) : 0;
 
   const sonarCones =
     !isometric && data && pose
@@ -329,6 +383,35 @@ function Arena2D({
               points={polygonPoints(data.path.map(([x, y]) => xy(x, y)))}
             />
           )}
+          {distance?.zeroed && refPt && (
+            <g className="arena2ZeroRef">
+              <circle cx={refPt[0]} cy={refPt[1]} r="4" />
+              <text x={refPt[0] + 8} y={refPt[1] - 6}>
+                0 cm
+              </text>
+            </g>
+          )}
+          {showChordLine && refPt && robPt && (
+            <g aria-hidden="true">
+              <line
+                className="arena2DistLine"
+                x1={refPt[0]}
+                y1={refPt[1]}
+                x2={robPt[0]}
+                y2={robPt[1]}
+              />
+              {showChordLabel && distance && (
+                <text
+                  className="arena2DistLineLabel"
+                  x={(refPt[0] + robPt[0]) / 2}
+                  y={(refPt[1] + robPt[1]) / 2 - 6}
+                  textAnchor="middle"
+                >
+                  {formatCm(distance.straightCm, en)}
+                </text>
+              )}
+            </g>
+          )}
           <g className="arena2Origin">
             <line x1={origin[0]} y1={origin[1]} x2={originXTip[0]} y2={originXTip[1]} stroke="#e68875" strokeWidth="1.2" opacity="0.7" />
             <line x1={origin[0]} y1={origin[1]} x2={originYTip[0]} y2={originYTip[1]} stroke="#79dec9" strokeWidth="1.2" opacity="0.7" />
@@ -387,6 +470,20 @@ function Arena2D({
             ])}
           />
           <circle cx={robotPoint(0, 0)[0]} cy={robotPoint(0, 0)[1]} r="2.2" />
+          {showRobotDistPill && (
+            <g className="arena2DistPill" aria-hidden="true">
+              <rect
+                x={robotPillX - robotPillW / 2}
+                y={robotPillY - 11}
+                width={robotPillW}
+                height={18}
+                rx={3.5}
+              />
+              <text x={robotPillX} y={robotPillY + 1} textAnchor="middle">
+                {robotPillText}
+              </text>
+            </g>
+          )}
         </g>
       )}
       {!data && (
@@ -428,9 +525,15 @@ const ARENA_STYLES = `
 .arena2Modes button[aria-pressed="true"]{color:#0b0d0c}
 .arena2ModesPill{position:absolute;inset:0;z-index:-1;border-radius:999px;background:#ece8df}
 .arena2 button:focus-visible{outline:1.5px solid var(--arena2-accent);outline-offset:2px}
-.arena2Readout{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:0 0 12px;color:#99a39d;font:10px/1.5 var(--mono);letter-spacing:.03em}
-.arena2ReadoutChip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid rgba(236,232,223,.09);border-radius:4px;background:rgba(255,255,255,.02);color:#d2d8d4}
+.arena2Readout{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:0 0 12px;color:#99a39d;font:10px/1.5 var(--mono);letter-spacing:.03em}
+.arena2ReadoutChip{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 9px;border:1px solid rgba(236,232,223,.09);border-radius:4px;background:rgba(255,255,255,.02);color:#d2d8d4}
 .arena2ReadoutChip b{color:#ece8df;font-weight:500}
+.arena2DistChip{border-color:rgba(121,222,201,.28);background:rgba(121,222,201,.06)}
+.arena2DistChip b{color:#9ef0de}
+.arena2ChipSep{color:#5e6c65}
+.arena2ResetDistBtn{min-height:26px;padding:4px 9px;border:1px solid rgba(121,222,201,.28);border-radius:4px;background:rgba(121,222,201,.06);color:#9ef0de;font:9.5px var(--mono);letter-spacing:.04em;cursor:pointer;transition:background .2s ease,border-color .2s ease,color .2s ease}
+.arena2ResetDistBtn:hover{background:rgba(121,222,201,.14);border-color:rgba(121,222,201,.55);color:#fff}
+.arena2ResetDistBtn:disabled{opacity:.42;cursor:default}
 .arena2Split,.arena2Views{min-width:0}
 .arena2Split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .arena2Pane,.arenaView{min-width:0}
@@ -441,6 +544,8 @@ const ARENA_STYLES = `
 .map3dPillGroup button{min-height:24px;padding:3px 8px;border-radius:3px;color:#8b9590;font:9px var(--mono);letter-spacing:.08em;transition:background .2s ease,color .2s ease}
 .map3dPillGroup button:hover{color:#ece8df}
 .map3dPillGroup button[aria-pressed="true"]{background:rgba(121,222,201,.16);color:#79dec9}
+.arena2MapFrame{position:relative;isolation:isolate;overflow:hidden;border:1px solid rgba(236,232,223,.1);border-radius:6px;background:#080c0b}
+.arena2MapFrame>.arena2Map{border:0;border-radius:0}
 .arena2Map{display:block;width:100%;height:clamp(320px,50vh,500px);min-height:260px;border:1px solid rgba(236,232,223,.1);border-radius:6px;background:#080c0b}
 .arena2Split .arena2Map{height:clamp(270px,42vh,420px)}
 .arena2Background{fill:#080c0b}
@@ -450,6 +555,12 @@ const ARENA_STYLES = `
 .arena2WallSide{fill:#333f3a;stroke:#5f6f68;stroke-width:.45}
 .arena2WallSide1{fill:#43504a}
 .arena2Trail{fill:none;stroke:var(--arena2-accent);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:5 4}
+.arena2DistLine{stroke:rgba(236,232,223,.48);stroke-width:1.25;stroke-dasharray:2 3}
+.arena2DistLineLabel{fill:#dcd8cf;font:9px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
+.arena2ZeroRef circle{fill:#080c0b;stroke:var(--arena2-accent);stroke-width:1.4}
+.arena2ZeroRef text{fill:#9ef0de;font:8.5px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
+.arena2DistPill rect{fill:rgba(8,12,11,.88);stroke:rgba(121,222,201,.5);stroke-width:1}
+.arena2DistPill text{fill:#9ef0de;font:9.5px var(--mono);letter-spacing:.03em}
 .arena2Origin circle{fill:#080c0b;stroke:#ece8df;stroke-width:1.4}
 .arena2Origin text{fill:#c5cec8;font:9.5px var(--mono);paint-order:stroke;stroke:#080c0b;stroke-width:3px}
 .arena2CubeTop{fill:rgba(240,200,117,.28);stroke:var(--arena2-cube);stroke-width:1.8}
@@ -480,9 +591,13 @@ const ARENA_STYLES = `
 .arenaViewEmpty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;pointer-events:none;color:#a8b4ad;font:11px var(--mono);text-align:center}
 .map3dLabelLayer{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
 .map3dProjectedLabel{position:absolute;top:0;left:0;opacity:0;will-change:transform}
-.arenaViewOriginLabel,.arenaViewCubeLabel{padding:3px 7px;border:1px solid rgba(236,232,223,.16);border-radius:3px;background:rgba(8,12,11,.82);backdrop-filter:blur(6px);color:#dcd8cf;font:8.5px var(--mono);letter-spacing:.09em;white-space:nowrap}
+.arenaViewOriginLabel,.arenaViewCubeLabel,.arenaViewDistLabel{padding:3px 7px;border:1px solid rgba(236,232,223,.16);border-radius:3px;background:rgba(8,12,11,.84);backdrop-filter:blur(6px);color:#dcd8cf;font:8.5px var(--mono);letter-spacing:.09em;white-space:nowrap}
 .arenaViewCubeLabel{border-color:rgba(240,200,117,.45);color:#f5d896}
-.map3dCornerTelemetry{position:absolute;left:12px;bottom:12px;z-index:4;display:flex;gap:10px;padding:5px 9px;border:1px solid rgba(236,232,223,.1);border-radius:4px;background:rgba(8,12,11,.74);backdrop-filter:blur(8px);color:#85918b;font:9px var(--mono);letter-spacing:.08em;pointer-events:none}
+.arenaViewDistLabel{border-color:rgba(121,222,201,.48);color:#9ef0de;letter-spacing:.05em}
+.mapDistanceHud{position:absolute;top:12px;left:12px;z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;max-width:calc(100% - 24px);padding:5px 9px;border:1px solid rgba(121,222,201,.28);border-radius:4px;background:rgba(8,12,11,.8);backdrop-filter:blur(8px);color:#8ea199;font:9px var(--mono);letter-spacing:.06em;pointer-events:none}
+.mapDistanceHud b{color:#ece8df;font-weight:500}
+.mapDistanceMain b{color:#9ef0de}
+.map3dCornerTelemetry{position:absolute;left:12px;bottom:12px;z-index:4;display:flex;flex-wrap:wrap;gap:4px 10px;max-width:calc(100% - 24px);padding:5px 9px;border:1px solid rgba(236,232,223,.1);border-radius:4px;background:rgba(8,12,11,.74);backdrop-filter:blur(8px);color:#85918b;font:9px var(--mono);letter-spacing:.08em;pointer-events:none}
 .map3dCornerTelemetry b{color:#ece8df;font-weight:500}
 .hudReticle{position:absolute;z-index:3;width:10px;height:10px;pointer-events:none;border-color:rgba(121,222,201,.36);border-style:solid;border-width:0}
 .hudReticle.tl{top:8px;left:8px;border-top-width:1px;border-left-width:1px}
@@ -492,7 +607,15 @@ const ARENA_STYLES = `
 @container (max-width:700px){.arena2Split{grid-template-columns:1fr}.arena2Head{align-items:flex-start;flex-direction:column}.arena2Modes{width:100%}.arena2Modes button{flex:1}.arena2Scale{margin-left:0}.arena2Map,.arenaView3d{height:310px}.arena2Split .arena2Map,.arena2Split .arenaView3d{height:270px}}
 `;
 
-export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedProp }: ArenaProps) {
+export function Arena({
+  data,
+  lang,
+  cube,
+  cubeLabel,
+  cubeEstimated: estimatedProp,
+  distance = null,
+  onResetDistance,
+}: ArenaProps) {
   const [view, setView] = useState<ViewMode>("3d");
   const [trail, setTrail] = useState(true);
   const en = lang === "en";
@@ -511,6 +634,8 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
   const pose = data?.pose ?? null;
   const number = (value: number) =>
     value.toLocaleString(en ? "en" : "pt-BR", { maximumFractionDigits: 1 });
+  const cmScale = (value: number) =>
+    value.toLocaleString(en ? "en" : "pt-BR", { maximumFractionDigits: 2 });
   const modeLabels = {
     manual: "Manual",
     assistido: tr("Assistido", "Assisted"),
@@ -538,6 +663,7 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
       cubeEstimated={cubeEstimated}
       lang={lang}
       trail={trail}
+      distance={distance}
       isometric={isometric}
       defineGrid={defineGrid}
     />
@@ -591,6 +717,34 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
             ? <>POSE <b>X {number(pose[0])} · Y {number(pose[1])} cm · θ {number(pose[2])}°</b></>
             : tr("Pose indisponível", "Pose unavailable")}
         </span>
+        {data && distance && (
+          <span className="arena2ReadoutChip arena2DistChip">
+            {tr("PERCORRIDO", "TRAVELED")} <b>{formatCm(distance.traveledCm, en)}</b>
+            <span className="arena2ChipSep" aria-hidden="true">·</span>
+            {tr("RETA", "STRAIGHT")} <b>{formatCm(distance.straightCm, en)}</b>
+            <span className="arena2ChipSep" aria-hidden="true">·</span>
+            Δ<b>{distance.deltaTicks}</b> {tr("pulsos", "pulses")}
+            {distance.cmPerPulse != null && (
+              <>
+                <span className="arena2ChipSep" aria-hidden="true">·</span>
+                <b>{cmScale(distance.cmPerPulse)}</b> cm/p
+              </>
+            )}
+          </span>
+        )}
+        {data && onResetDistance && (
+          <button
+            type="button"
+            className="arena2ResetDistBtn"
+            onClick={onResetDistance}
+            title={tr(
+              "Zerar distância e pulsos para calibrar o encoder",
+              "Zero distance and pulses to calibrate the encoder",
+            )}
+          >
+            ↺ {tr("Zerar dist.", "Reset dist.")}
+          </button>
+        )}
         {data && (
           <span className="arena2ReadoutChip">
             <b>{modeLabels[data.mode]}</b> · {phaseLabels[data.phase ?? ""] ?? data.phase ?? "—"}
@@ -612,6 +766,7 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
             cubeEstimated={cubeEstimated}
             lang={lang}
             trail={trail}
+            distance={distance}
             fallback={map2D(true, view === "3d")}
           />
         )}
@@ -620,7 +775,44 @@ export function Arena({ data, lang, cube, cubeLabel, cubeEstimated: estimatedPro
             <div className="arenaViewBar">
               <div className="arena2PaneLabel">2D · {tr("planta ortogonal", "orthogonal top view")}</div>
             </div>
-            {map2D()}
+            <div className="arena2MapFrame">
+              <i className="hudReticle tl" aria-hidden="true" />
+              <i className="hudReticle tr" aria-hidden="true" />
+              <i className="hudReticle bl" aria-hidden="true" />
+              <i className="hudReticle br" aria-hidden="true" />
+              {map2D()}
+              {data && distance && (
+                <div className="mapDistanceHud" aria-hidden="true">
+                  <span className="mapDistanceMain">
+                    {tr("DIST.", "DIST.")} <b>{formatCm(distance.traveledCm, en)}</b>
+                  </span>
+                  <span>
+                    {tr("RETA", "CHORD")} <b>{formatCm(distance.straightCm, en)}</b>
+                  </span>
+                  <span>
+                    Δ<b>{distance.deltaTicks}</b>p
+                  </span>
+                  {distance.cmPerPulse != null && (
+                    <span>
+                      <b>{cmScale(distance.cmPerPulse)}</b> cm/p
+                    </span>
+                  )}
+                </div>
+              )}
+              {data && (
+                <div className="map3dCornerTelemetry" aria-hidden="true">
+                  <span>
+                    {tr("LIVRES", "FREE")} <b>{data.free.length}</b>
+                  </span>
+                  <span>
+                    {tr("OBST.", "OBST.")} <b>{data.walls.length}</b>
+                  </span>
+                  <span>
+                    {tr("GRADE", "GRID")} <b>15cm</b>
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

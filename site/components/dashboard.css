@@ -1319,6 +1319,10 @@
   border-radius: 7px;
   background: linear-gradient(180deg, #161a18 0%, #0e1110 100%);
   color: var(--ink);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
 
@@ -1431,6 +1435,157 @@
 .dashBtn.isKeyActive {
   border-color: var(--d-mint);
   box-shadow: 0 0 12px rgba(121, 222, 201, 0.24);
+}
+
+.imuAssistPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-inset);
+}
+
+.imuAssistHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.imuAssistMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.imuAssistTitle {
+  color: var(--ink);
+  font: 500 11.5px var(--sans);
+}
+
+.imuAssistBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.imuBadge {
+  padding: 2px 7px;
+  border: 1px solid var(--d-border);
+  border-radius: 3px;
+  color: var(--d-text-dim);
+  font: 8.5px var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.imuBadge.isCalibrated {
+  border-color: rgba(121, 222, 201, 0.32);
+  background: rgba(121, 222, 201, 0.1);
+  color: var(--d-mint);
+}
+
+.imuBadge.isLock {
+  border-color: rgba(240, 200, 117, 0.35);
+  background: rgba(240, 200, 117, 0.09);
+  color: var(--d-amber);
+}
+
+.imuAssistHeaderActions,
+.imuWizardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.imuToggleBtn.isActive {
+  border-color: rgba(121, 222, 201, 0.45);
+  background: rgba(121, 222, 201, 0.12);
+  color: var(--d-mint);
+}
+
+.imuWizard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--d-border);
+}
+
+.imuStepsRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.imuStepsRow.steps3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.imuStepsRow li {
+  padding: 6px 9px;
+  border: 1px solid var(--d-border);
+  border-radius: 4px;
+  color: var(--d-text-dim);
+  font: 9.5px var(--mono);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.imuStepsRow li.active {
+  border-color: rgba(240, 200, 117, 0.5);
+  color: var(--d-amber);
+  background: rgba(240, 200, 117, 0.08);
+}
+
+.imuStepsRow li.done {
+  border-color: rgba(121, 222, 201, 0.45);
+  color: var(--d-mint);
+  background: rgba(121, 222, 201, 0.08);
+}
+
+.imuWizardInstruction {
+  margin: 0;
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.imuProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.imuProgressTrack {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(236, 232, 223, 0.08);
+  overflow: hidden;
+}
+
+.imuProgressFill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--d-mint);
+  transition: width 0.2s ease;
+}
+
+.imuProgressFill.isError {
+  background: var(--d-coral, #e68875);
+}
+
+.imuProgressMeta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--d-text-dim);
+  font: 9.5px var(--mono);
 }
 
 /* Mission Stepper */
@@ -1583,6 +1738,75 @@
   border: 1px solid rgba(236, 232, 223, 0.14);
   border-radius: 6px;
   background: var(--d-inset);
+}
+
+.visionPresetRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.visionPresetRow .dashBtn {
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+.visionConfControl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-inset);
+}
+
+.visionConfHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.visionConfHead label {
+  margin: 0;
+  color: var(--d-text-dim);
+  font: 9px var(--mono);
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.visionConfBadge {
+  padding: 2px 7px;
+  border: 1px solid rgba(121, 222, 201, 0.32);
+  border-radius: 4px;
+  background: rgba(121, 222, 201, 0.1);
+  color: var(--d-mint);
+  font: 500 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.visionConfSlider {
+  width: 100%;
+  margin: 2px 0 0;
+  accent-color: var(--d-mint);
+  cursor: pointer;
+}
+
+.visionConfScale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--d-text-dim);
+  font: 9px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.visionConfHint {
+  margin: 0;
+  color: var(--d-text-dim);
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 
 .visionDetectionsBlock {
