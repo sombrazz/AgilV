@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 import agilv_pi.estacao as estacao_mod
+from agilv_pi import painel
 from agilv_pi.estacao import Estacao
 from agilv_pi.navegacao.odometria import Odometria
 from agilv_pi.painel import Handler
@@ -19,6 +20,39 @@ class HandlerSilencioso(Handler):
 
 
 class PainelTest(unittest.TestCase):
+    def test_inicio_da_camera_independe_da_inicializacao_do_gpio(self):
+        casos = (
+            (["--hardware"], []),
+            (["--hardware", "--camera-usb", "0"], ["--usb", "0"]),
+            (["--camera"], []),
+            (["--hardware", "--sem-camera"], None),
+            ([], None),
+        )
+        for opcoes, argumentos_camera in casos:
+            with (
+                self.subTest(opcoes=opcoes),
+                patch.object(painel, "ThreadingHTTPServer") as servidor,
+                patch.object(painel, "carregar"),
+                patch.object(painel, "Estacao", side_effect=ValueError("Pinagem incompleta")),
+                patch.object(painel.importlib.util, "find_spec", return_value=object()),
+                patch.object(painel.subprocess, "Popen") as abrir_camera,
+                patch.object(painel, "encerrar_camera") as fechar_camera,
+                patch("builtins.print"),
+            ):
+                servidor.return_value.serve_forever.side_effect = KeyboardInterrupt
+                painel.main(["--api-only", *opcoes])
+
+                servidor.return_value.serve_forever.assert_called_once_with()
+                if argumentos_camera is None:
+                    abrir_camera.assert_not_called()
+                    fechar_camera.assert_not_called()
+                else:
+                    abrir_camera.assert_called_once_with(
+                        [painel.sys.executable, str(painel.RAIZ / "visao" / "iniciar_camera.py"), *argumentos_camera],
+                        start_new_session=painel.os.name == "posix",
+                    )
+                    fechar_camera.assert_called_once_with(abrir_camera.return_value)
+
     def test_estado_expoe_pwm_com_sinal_e_nominal_em_porcentagem(self):
         estacao = Estacao.__new__(Estacao)
         estacao.lock = threading.RLock()

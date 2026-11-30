@@ -83,12 +83,20 @@ Para coletar, comece com o bloco alinhado e visível pelo ultrassom de frente, d
 
 ## Painel web
 
-`painel.py` oferece as rotas `/api/estado`, `/api/comando` e `/api/saude`. Para hospedar o site no notebook e deixar a API no Pi, execute `python3 painel.py --hardware --api-only --bind 0.0.0.0`. No painel, selecione **Raspberry Pi** e informe o endereço do Pi. Para hospedar também a interface no Pi, coloque a exportação em `site/out` e omita `--api-only`. A opção `--hardware` habilita o GPIO. Qualquer dispositivo que alcance a API pode enviar comandos. Use o servidor na rede local de operação.
+`painel.py` oferece as rotas `/api/estado`, `/api/comando` e `/api/saude`. Para hospedar o site no notebook e deixar a API no Pi, rode o comando abaixo na pasta `raspberry`, onde fica o script de entrada do painel.
+
+```bash
+python3 painel.py --hardware --api-only --bind 0.0.0.0
+```
+
+O script de entrada carrega `agilv_pi/painel.py` como parte do pacote, o que permite os imports relativos. No painel, selecione **Raspberry Pi** e informe o endereço do Pi. Para hospedar também a interface no Pi, coloque a exportação em `site/out` e omita `--api-only`. A opção `--hardware` habilita o GPIO. Qualquer dispositivo que alcance a API pode enviar comandos. Use o servidor na rede local de operação.
 
 Em **Visão geral → Missão e operação → Modo de operação**, selecione **Manual** para dirigir por passos, **Assistido** para entregar blocos no tabuleiro conhecido ou **Missão** para explorar uma área desconhecida. Em Missão, calibre `tabuleiro.cm_por_pulso`, `tabuleiro.sinal_giro` e `tabuleiro.raio_chassi_cm`, posicione o chassi parado com a garra aberta e clique em **Iniciar exploração**. Cada início usa a pose atual como origem e cria um mapa novo. A aba **Mapa** mostra as células observadas, os obstáculos e o trajeto.
 
 O Pi gira para medir o alcance dianteiro e avança por passagens observadas com folga. O percurso termina por falta de novas passagens alcançáveis, bloqueio, parada ou limite de 64 posições sondadas ou 180 segundos. O mapa é uma estimativa em células de 15 cm e pode ficar incompleto por deriva, ausência de eco ou folga insuficiente. Supervisione os ensaios e mantenha o corte físico dos motores acessível.
 
-O painel também integra a câmera do Pi com o servidor YOLO de `ready_nn`, mostra PWM por esteira e permite alternar o espaço virtual entre 2D e 3D. Veja o guia do site para hospedar a interface no notebook e iniciar a câmera e a inferência. [Guia do site](../site/site/README.md)
+Com `--hardware`, o painel inicia automaticamente o vídeo da câmera CSI na porta `8000`, inclusive com `--api-only`. Abra `http://IP_DO_PI:8000/stream.mjpg` no notebook. Use `--camera-usb 0` para uma webcam USB, `--sem-camera` para dispensar o vídeo ou `--camera` para testar a câmera CSI com o GPIO desativado. O inicializador usa `ready_nn/raspberry_stream.py`, que deve ficar na pasta `ready_nn` ao lado de `raspberry`. O vídeo fica disponível aos dispositivos que alcançam a porta `8000` do Pi.
+
+O painel também integra o vídeo com o servidor YOLO de `ready_nn`, mostra PWM por esteira e permite alternar o espaço virtual entre 2D e 3D. Veja o guia do site para hospedar a interface no notebook e iniciar a inferência. [Guia do site](../site/site/README.md)
 
 Execute `python3 -m unittest discover -v` a partir de `raspberry` para testar o software sem GPIO.
