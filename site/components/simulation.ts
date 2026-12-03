@@ -7,6 +7,8 @@ export type BoardState = {
   divisoes: number;
   bloqueadas: string[];
   celula: string | null;
+  localizacao?: "paredes" | "encoder";
+  referencia_automatica?: boolean;
   casa_eco_frontal: string | null;
   fase: string;
   origem: string | null;

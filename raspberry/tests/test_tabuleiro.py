@@ -17,7 +17,8 @@ from agilv_pi.navegacao.tabuleiro import Tabuleiro, deslocar
 class TabuleiroTest(unittest.TestCase):
     def test_arquivo_padrao_valido_e_arena_de_150_cm(self):
         cfg = carregar(PADRAO)["tabuleiro"]
-        arena = Tabuleiro(cfg["divisoes"], cfg["bloqueadas"])
+        self.assertEqual(Tabuleiro(cfg["divisoes"], cfg["bloqueadas"]).lado * cfg["divisoes"], 150.0)
+        arena = Tabuleiro()
         self.assertEqual(arena.centro(" a1 "), (9.375, 9.375))
         self.assertEqual(arena.casa((149.99, 149.99)), "H8")
         self.assertIsNone(arena.casa((150, 0)))
@@ -115,9 +116,6 @@ class MissaoTest(unittest.TestCase):
             estacao.comando("entregar D5 A1")
 
     def test_navegador_aceita_encoder_de_7_5_cm_por_pulso(self):
-        cfg = carregar(PADRAO)
-        self.assertEqual(cfg["tabuleiro"]["cm_por_pulso"], 7.5)
-        self.assertEqual(cfg["tabuleiro"]["raio_chassi_cm"], 10.5)
         pose = [50.0, 50.0, 0.0]
         controle = Mock()
 
@@ -127,6 +125,6 @@ class MissaoTest(unittest.TestCase):
             supervisionar()
 
         controle.passo_navegacao.side_effect = passo
-        navegador = Navegador(controle, Tabuleiro(), (10.5, 20, 3), lambda: tuple(pose), nullcontext, escala=7.5)
+        navegador = Navegador(controle, Tabuleiro(), (18, 20, 3), lambda: tuple(pose), nullcontext, escala=7.5)
         navegador.andar((64.0, 50.0), rumo=0)
         self.assertEqual(pose[0], 65.0)

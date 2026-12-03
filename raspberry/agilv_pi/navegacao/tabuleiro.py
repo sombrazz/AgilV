@@ -20,6 +20,10 @@ def rumo_ate(a, b):
     return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
 
 
+def rumo_cardinal(rumo):
+    return (round(rumo / 90) * 90) % 360
+
+
 def deslocar(ponto, rumo, distancia):
     x, y = vetor(rumo)
     return ponto[0] + x * distancia, ponto[1] + y * distancia
@@ -61,9 +65,10 @@ class Plano:
 
 
 class Tabuleiro:
-    def __init__(self, divisoes=8, bloqueadas=()):
+    def __init__(self, divisoes=8, bloqueadas=(), *, rotas_cardinais=False):
         self.divisoes = divisoes
         self.lado = TAMANHO_CM / divisoes
+        self.rotas_cardinais = rotas_cardinais
         self.bloqueadas = frozenset(self.endereco(casa) for casa in bloqueadas)
         self.centros = [self.centro(casa) for casa in self.casas() if casa not in self.bloqueadas]
         self.obstaculos = tuple(self.centro(casa) for casa in sorted(self.bloqueadas))
@@ -101,13 +106,19 @@ class Tabuleiro:
 
     def rota(self, inicio, fim, raio, alvo=None, raio_alvo=0):
         def livre(a, b):
+            if self.rotas_cardinais and not any(abs(x - y) < 1e-6 for x, y in zip(a, b)):
+                return False
             return self.segmento(a, b, raio, alvo, raio_alvo)
 
         if livre(inicio, fim):
             return [fim]
         if not livre(inicio, inicio) or not livre(fim, fim):
             return None
-        nos = tuple(p for p in dict.fromkeys((fim, *self.centros)) if p != inicio and livre(p, p))
+        candidatos = self.centros
+        if self.rotas_cardinais:
+            eixos = [sorted({inicio[i], fim[i], *(p[i] for p in self.centros)}) for i in range(2)]
+            candidatos = [(x, y) for x in eixos[0] for y in eixos[1]]
+        nos = tuple(p for p in dict.fromkeys((fim, *candidatos)) if p != inicio and livre(p, p))
         fila, custos, pais = [(0.0, inicio)], {inicio: 0.0}, {}
         while fila:
             custo, ponto = heapq.heappop(fila)
@@ -128,7 +139,7 @@ class Tabuleiro:
 
     def encaixes(self, casa, alcance, aproximacao=APROXIMACAO_CM):
         centro = self.centro(casa)
-        for rumo in range(0, 360, 45):
+        for rumo in range(0, 360, 90 if self.rotas_cardinais else 45):
             final = deslocar(centro, rumo, -alcance)
             apoio = deslocar(final, rumo, -aproximacao)
             yield rumo, apoio, final

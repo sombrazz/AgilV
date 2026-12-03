@@ -34,6 +34,15 @@ function apiUrl(base: string, path: string) {
   return (/^https?:\/\//i.test(value) ? value : "http://" + value) + path;
 }
 
+function raspberryCameraBase(server: string) {
+  try {
+    const { hostname } = new URL(apiUrl(server, "/"));
+    return `http://${hostname}:8000`;
+  } catch {
+    return "http://agilz.local:8000";
+  }
+}
+
 function toSample(frame: Frame): TelemetrySample {
   const imu = frame.imu;
   return {
@@ -136,6 +145,7 @@ const labels = {
 };
 
 type TabId = "overview" | "map" | "sensors" | "vision" | "control";
+type CameraMode = "yolo" | "fpv";
 
 export default function Dashboard({
   lang,
@@ -155,6 +165,7 @@ export default function Dashboard({
   const [pollError, setPollError] = useState("");
   const [vision, setVision] = useState("http://localhost:8090");
   const [visionConfPct, setVisionConfPct] = useState(70);
+  const [cameraMode, setCameraMode] = useState<CameraMode>("yolo");
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraLoaded, setCameraLoaded] = useState(false);
   const [cameraNonce, setCameraNonce] = useState(0);
@@ -344,17 +355,19 @@ export default function Dashboard({
     try {
       const storedServer = localStorage.getItem("agilv.pi") ?? "";
       const storedVision = localStorage.getItem("agilv.vision") ?? "";
+      const storedCameraMode = localStorage.getItem("agilv.cameraMode");
+      if (storedCameraMode === "fpv") setCameraMode("fpv");
       if (storedServer) setServer(storedServer);
-      const normalizedVision = /^(https?:\/\/)?(localhost|127\.0\.0\.1):8000\/?$/i.test(
-        storedVision.trim(),
-      )
-        ? "http://localhost:8090"
-        : storedVision;
-      if (normalizedVision) {
-        setVision(normalizedVision);
-        if (normalizedVision !== storedVision) {
-          localStorage.setItem("agilv.vision", normalizedVision);
-        }
+      const oldDirectStream =
+        apiUrl(storedVision, "") === raspberryCameraBase(storedServer);
+      if (oldDirectStream && storedCameraMode === null) {
+        setCameraMode("fpv");
+      }
+      if (
+        storedVision && !oldDirectStream &&
+        !/^(https?:\/\/)?(localhost|127\.0\.0\.1):8000\/?$/i.test(storedVision.trim())
+      ) {
+        setVision(storedVision);
       }
       const storedConf = Number(localStorage.getItem("agilv.visionConf"));
       if (Number.isFinite(storedConf) && storedConf >= 10 && storedConf <= 99) {
@@ -384,11 +397,12 @@ export default function Dashboard({
     if (!prefsReady) return;
     try {
       localStorage.setItem("agilv.visionConf", String(visionConfPct));
+      localStorage.setItem("agilv.cameraMode", cameraMode);
     } catch {}
-  }, [visionConfPct, prefsReady]);
+  }, [cameraMode, visionConfPct, prefsReady]);
 
   useEffect(() => {
-    if (!prefsReady || source !== "pi") return;
+    if (!prefsReady || source !== "pi" || cameraMode !== "yolo") return;
     const base = vision.trim() || "http://localhost:8090";
     const conf = Number((visionConfPct / 100).toFixed(2));
     const abort = new AbortController();
@@ -404,10 +418,10 @@ export default function Dashboard({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [prefsReady, source, vision, cameraOn, cameraNonce, visionConfPct]);
+  }, [prefsReady, source, vision, cameraOn, cameraMode, cameraNonce, visionConfPct]);
 
   useEffect(() => {
-    if (!prefsReady || !cameraOn || source !== "pi") {
+    if (!prefsReady || !cameraOn || source !== "pi" || cameraMode !== "yolo") {
       setVisionState(null);
       return;
     }
@@ -479,7 +493,7 @@ export default function Dashboard({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [cameraOn, source, vision, server, prefsReady]);
+  }, [cameraOn, cameraMode, source, vision, server, prefsReady]);
 
   useEffect(() => {
     if (demo || !prefsReady || picked.current) return;
@@ -658,8 +672,7 @@ export default function Dashboard({
   const mode = data?.mode;
   const mission = mode === "missao";
   const boardMode =
-    !!data?.tabuleiro &&
-    (mode === "tabuleiro" || (mode === "assistido" && !!data?.exploracao));
+    real && !!data?.tabuleiro && (mode === "tabuleiro" || mode === "assistido");
 
   lockedRef.current = locked;
   driveDisabledRef.current = driveDisabled;
@@ -969,22 +982,16 @@ export default function Dashboard({
               "Offline. Check the server address.",
             );
 
+  const fpv = cameraMode === "fpv";
   const visionBase = vision.trim() || "http://localhost:8090";
-  const piCameraBase = (() => {
-    const trimmed = server.trim();
-    if (!trimmed) return "http://agilz.local:8000";
-    try {
-      const u = new URL(apiUrl(trimmed, "/"));
-      return `${u.protocol}//${u.hostname}:8000`;
-    } catch {
-      return "http://agilz.local:8000";
-    }
-  })();
+  const piCameraBase = raspberryCameraBase(server);
   const streamUrl = cameraOn
-    ? apiUrl(visionBase, "/stream.mjpg") + "?t=" + cameraNonce
+    ? fpv
+      ? apiUrl(piCameraBase, "/stream.mjpg")
+      : apiUrl(visionBase, "/stream.mjpg") + "?t=" + cameraNonce
     : "";
   const visionConfThreshold = visionConfPct / 100;
-  const visionDetections = visionState?.pronto
+  const visionDetections = !fpv && visionState?.pronto
     ? (visionState.deteccoes ?? []).filter(
         (item) =>
           [item.forma, item.classe_original].some((classe) =>
@@ -1003,6 +1010,7 @@ export default function Dashboard({
   const distanciaFrente = data?.us.frente;
   const cuboEstimado: [number, number] | null =
     real &&
+    !(boardMode && data?.tabuleiro?.localizacao === "paredes") &&
     data?.pose &&
     data.claw === "aberta" &&
     cuboVisao &&
@@ -1031,24 +1039,28 @@ export default function Dashboard({
           "The camera stopped updating. Reconnect the video.",
         )
       : visionError === "stream"
-        ? tr(
-            "Não foi possível abrir o vídeo. Confira se o servidor de visão está ativo.",
-            "Could not open the video. Check whether the vision server is running.",
-          )
+        ? fpv
+          ? tr(
+              "O vídeo do Raspberry não abriu. Confira o endereço do Pi e se a câmera está ativa na porta 8000.",
+              "Could not open the Raspberry Pi video. Check the Pi address and whether the camera is running on port 8000.",
+            )
+          : tr(
+              "Não foi possível abrir o vídeo. Confira se o servidor de visão está ativo.",
+              "Could not open the video. Check whether the vision server is running.",
+            )
         : visionError === "timeout"
           ? tr(
               "O servidor de visão não respondeu a tempo.",
               "The vision server did not respond in time.",
             )
           : visionError ||
-            tr(
-              "Conectando à câmera e ao modelo best.pt...",
-              "Connecting to the camera and best.pt model...",
-            );
+            (fpv
+              ? tr("Conectando à câmera do Raspberry...", "Connecting to the Raspberry Pi camera...")
+              : tr("Conectando à câmera e ao modelo best.pt...", "Connecting to the camera and best.pt model..."));
 
   const fase = data?.exploracao?.fase ?? data?.phase ?? "idle";
   const modes: Mode[] = ["manual"];
-  if (real && data?.tabuleiro) modes.push("assistido");
+  if (real) modes.push("assistido");
   if (!real || data?.exploracao) modes.push("missao");
   const currentModeValue = boardMode
     ? "assistido"
@@ -1118,6 +1130,15 @@ export default function Dashboard({
     setCameraOn((on) => !on);
   }
 
+  function changeCameraMode(next: CameraMode) {
+    if (cameraMode === next) return;
+    setCameraMode(next);
+    setCameraLoaded(false);
+    setVisionState(null);
+    setVisionError("");
+    setCameraNonce(Date.now());
+  }
+
   const mapa = (
     <Arena
       data={data}
@@ -1144,12 +1165,11 @@ export default function Dashboard({
         {cameraOn ? (
           <>
             <img
-              key={cameraNonce}
+              key={`${cameraMode}:${cameraNonce}:${streamUrl}`}
               src={streamUrl}
-              alt={tr(
-                "Vídeo anotado pela visão no notebook",
-                "Video annotated by notebook vision",
-              )}
+              alt={fpv
+                ? tr("Vídeo FPV do Raspberry", "Raspberry Pi FPV video")
+                : tr("Vídeo anotado pela visão no notebook", "Video annotated by notebook vision")}
               onLoad={() => {
                 setCameraLoaded(true);
                 setVisionError("");
@@ -1159,7 +1179,7 @@ export default function Dashboard({
                 setVisionError("stream");
               }}
             />
-            {!cameraLoaded && !visionState?.pronto && (
+            {!cameraLoaded && (fpv || !visionState?.pronto) && (
               <div className="cameraOverlay" role="status">
                 {visionMessage}
               </div>
@@ -1171,10 +1191,12 @@ export default function Dashboard({
               <span className="cameraIdleIcon" aria-hidden="true">◎</span>
               <p>
                 {real
-                  ? tr(
-                      "Ative a câmera para receber vídeo MJPEG e detecções YOLO do notebook.",
-                      "Enable camera to receive MJPEG video and YOLO detections from the notebook.",
-                    )
+                  ? fpv
+                    ? tr("Ative a câmera para ver o vídeo direto do Raspberry.", "Start the camera to view video directly from the Raspberry Pi.")
+                    : tr(
+                        "Ative a câmera para receber vídeo MJPEG e detecções YOLO do notebook.",
+                        "Enable camera to receive MJPEG video and YOLO detections from the notebook.",
+                      )
                   : tr(
                       "Câmera real disponível no modo Raspberry Pi. Na simulação, o alvo é geométrico.",
                       "Live camera is available in Raspberry Pi mode. In simulation, targets are geometric.",
@@ -1184,59 +1206,57 @@ export default function Dashboard({
           </div>
         )}
         <div className="cameraHud">
-          <span className={`camLiveTag${cameraOn ? " on" : ""}`}>
-            {cameraOn ? tr("AO VIVO", "LIVE") : tr("INATIVA", "OFF")}
+          <span className={`camLiveTag${cameraLoaded ? " on" : ""}`}>
+            {cameraLoaded ? tr("AO VIVO", "LIVE") : cameraOn ? tr("SEM VÍDEO", "NO VIDEO") : tr("INATIVA", "OFF")}
           </span>
-          <span>{visionState?.modelo ?? "best.pt"}</span>
-          <span>{fmt(visionState?.fps_camera, 1)} FPS</span>
-          <span>{fmt(visionState?.fps_deteccao, 1)} YOLO</span>
+          <span>{fpv ? "FPV" : visionState?.modelo ?? "best.pt"}</span>
+          {!fpv && (
+            <>
+              <span>{fmt(visionState?.fps_camera, 1)} FPS</span>
+              <span>{fmt(visionState?.fps_deteccao, 1)} YOLO</span>
+            </>
+          )}
         </div>
       </div>
 
       <div className="visionSidebar">
         <div className="cameraTools">
-          <label>
-            {tr("Servidor de visão (notebook)", "Vision server (notebook)")}
-            <input
-              type="url"
-              inputMode="url"
-              spellCheck={false}
-              autoComplete="off"
-              value={vision}
-              placeholder="http://localhost:8090"
-              onChange={(e) => {
-                setVision(e.target.value);
-                setCameraLoaded(false);
-                setCameraNonce(Date.now());
-              }}
-            />
-          </label>
-          <div className="visionPresetRow">
+          <div className="visionPresetRow" role="group" aria-label={tr("Modo da câmera", "Camera mode")}>
             <button
               type="button"
-              className="dashBtn"
-              onClick={() => {
-                setVision("http://localhost:8090");
-                setCameraLoaded(false);
-                setVisionError("");
-                setCameraNonce(Date.now());
-              }}
+              className={fpv ? "dashBtn" : "dashBtn primary"}
+              aria-pressed={!fpv}
+              onClick={() => changeCameraMode("yolo")}
             >
-              YOLO local (:8090)
+              YOLO
             </button>
             <button
               type="button"
-              className="dashBtn"
-              onClick={() => {
-                setVision(piCameraBase);
-                setCameraLoaded(false);
-                setVisionError("");
-                setCameraNonce(Date.now());
-              }}
+              className={fpv ? "dashBtn primary" : "dashBtn"}
+              aria-pressed={fpv}
+              onClick={() => changeCameraMode("fpv")}
             >
-              {tr("Direto do Pi (:8000)", "Direct Pi (:8000)")}
+              FPV
             </button>
           </div>
+          {!fpv && (
+            <label>
+              {tr("Servidor de visão (notebook)", "Vision server (notebook)")}
+              <input
+                type="url"
+                inputMode="url"
+                spellCheck={false}
+                autoComplete="off"
+                value={vision}
+                placeholder="http://localhost:8090"
+                onChange={(e) => {
+                  setVision(e.target.value);
+                  setCameraLoaded(false);
+                  setCameraNonce(Date.now());
+                }}
+              />
+            </label>
+          )}
           <motion.button
             whileTap={{ scale: 0.97 }}
             type="button"
@@ -1248,15 +1268,10 @@ export default function Dashboard({
               ? tr("Desligar câmera", "Stop camera")
               : tr("Ativar câmera", "Start camera")}
           </motion.button>
-          <small>
-            {tr(
-              "Pi: câmera :8000 · Notebook: YOLO :8090",
-              "Pi: camera :8000 · Notebook: YOLO :8090",
-            )}
-          </small>
+          {fpv && <small>{tr("Câmera do Raspberry", "Raspberry Pi camera")} · {piCameraBase}</small>}
         </div>
 
-        <div className="visionConfControl">
+        {!fpv && <div className="visionConfControl">
           <div className="visionConfHead">
             <label htmlFor="vision-conf-slider">
               {tr("Certeza mínima · Cubo", "Min confidence · Cube")}
@@ -1289,7 +1304,7 @@ export default function Dashboard({
               `Cubes > ${visionConfPct}% confirm directly; blinks ≥ 28% (~1 m) trigger a quick glance during missions.`,
             )}
           </p>
-        </div>
+        </div>}
 
         {visionError && (
           <p className="dashboardNotice error" role="alert">
@@ -1297,7 +1312,7 @@ export default function Dashboard({
           </p>
         )}
 
-        <div className="visionDetectionsBlock">
+        {!fpv && <div className="visionDetectionsBlock">
           <span className="visionSubLabel">
             {tr(
               `Cubos detectados (> ${visionConfPct}%)`,
@@ -1339,7 +1354,7 @@ export default function Dashboard({
               "Classes and confidence are 2D observations — not direct 3D depth.",
             )}
           </p>
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -1646,11 +1661,16 @@ export default function Dashboard({
       <div className="modeSelector" role="group" aria-label={tr("Modo de operação", "Operating mode")}>
         {modes.map((item) => {
           const active = currentModeValue === item;
+          const boardUnavailable = item === "assistido" && !data?.tabuleiro;
           return (
             <button
               key={item}
               type="button"
-              disabled={locked}
+              disabled={locked || boardUnavailable}
+              title={boardUnavailable ? tr(
+                "O Assistido precisa da telemetria do tabuleiro no Raspberry Pi.",
+                "Assisted mode requires board telemetry from the Raspberry Pi.",
+              ) : undefined}
               aria-pressed={active}
               onClick={() =>
                 void send(
@@ -2288,15 +2308,8 @@ export default function Dashboard({
                 <section className="dashboardCard span12 dashboardVisionCard">
                   <div className="dashboardCardHead">
                     <div>
-                      <h2>{tr("Percepção visual · YOLO", "Visual perception · YOLO")}</h2>
-                      <p>
-                        {tr(
-                          "Stream MJPEG anotado e detecções 2D processadas localmente no notebook.",
-                          "Annotated MJPEG stream and 2D detections processed locally on the notebook.",
-                        )}
-                      </p>
+                      <h2>{tr("Câmera do AGV", "AGV camera")}</h2>
                     </div>
-                    <small>{visionState?.modelo ?? "best.pt"}</small>
                   </div>
                   {cameraPanel(true)}
                 </section>
@@ -2436,20 +2449,13 @@ export default function Dashboard({
                 <section className="dashboardCard span12 dashboardVisionCard">
                   <div className="dashboardCardHead">
                     <div>
-                      <h2>{tr("Visão computacional", "Computer vision")}</h2>
-                      <p>
-                        {tr(
-                          "Captura e inferência YOLO locais processadas no notebook.",
-                          "Local capture and YOLO inference running on the notebook.",
-                        )}
-                      </p>
+                      <h2>{tr("Câmera do AGV", "AGV camera")}</h2>
                     </div>
-                    <small>{visionState?.modelo ?? "best.pt"}</small>
                   </div>
                   {cameraPanel(true)}
                 </section>
 
-                <section className="dashboardCard span12">
+                {!fpv && <section className="dashboardCard span12">
                   <div className="dashboardCardHead">
                     <div>
                       <h2>{tr("Fusão de estimativa do cubo", "Cube estimate fusion")}</h2>
@@ -2472,7 +2478,7 @@ export default function Dashboard({
                           "In simulation, cube position is geometric and revealed after virtual frontal line-of-sight — it is not live YOLO inference.",
                         )}
                   </div>
-                </section>
+                </section>}
               </>
             )}
 

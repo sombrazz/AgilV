@@ -14,10 +14,11 @@ from .configuracao import DIMENSOES_TABULEIRO, DIRECOES, PADRAO
 from .controle import ASSENTAR_TRACAO_S, Bloqueado, Controle, COMANDOS
 from .hardware import Encoder, Garra, Mpu6050, PonteH, Ultrassons, abrir_gpio, distancias
 from .navegacao.exploracao import Explorador
+from .navegacao.localizacao_paredes import LocalizadorParedes, TOLERANCIA_PAREDES_CM
 from .navegacao.missao import Navegador, TOLERANCIA_CM
 from .navegacao.missao_autonoma import MissaoAutonoma
 from .navegacao.odometria import Odometria, erro_angular
-from .navegacao.tabuleiro import APROXIMACAO_CM, MARGEM_CM, RUMOS, Tabuleiro, deslocar
+from .navegacao.tabuleiro import APROXIMACAO_CM, MARGEM_CM, RUMOS, Tabuleiro, deslocar, rumo_cardinal
 
 
 SEGURAR_TIMEOUT_S = 0.55
@@ -66,18 +67,25 @@ class Estacao:
         self.calibrador = CalibradorImu()
         self.calibrador_encoder = CalibradorEncoder()
         arena = cfg.get("tabuleiro", {})
+        self.encoder_ativo = cfg["encoder"]["gpio"] is not None
         self.escala = escala if escala is not None else arena.get("cm_por_pulso")
+        if not self.encoder_ativo:
+            self.escala = None
+        sensores_cm = arena.get("localizacao_paredes")
+        self.localizador_paredes = LocalizadorParedes(sensores_cm) if sensores_cm is not None else None
         sentido = sentido if sentido is not None else arena.get("sinal_giro", 1)
-        self.tabuleiro = Tabuleiro(arena.get("divisoes", 8), arena.get("bloqueadas", []))
+        self.tabuleiro = Tabuleiro(arena.get("divisoes", 8), arena.get("bloqueadas", []),
+                                   rotas_cardinais=self.localizador_paredes is not None)
         self.dimensoes = tuple(arena.get(nome) for nome in DIMENSOES_TABULEIRO)
         self.pronto_exploracao = (self.escala is not None and 0 < self.escala <= 25
                                  and self.dimensoes[0] is not None)
-        self.pronto_tabuleiro = (self.pronto_exploracao
+        coleta_por_eco = self.pronto_exploracao and all(
+            cfg["coleta"][chave] is not None for chave in ("encaixe_min_cm", "encaixe_max_cm")
+        )
+        self.pronto_tabuleiro = ((coleta_por_eco or self.localizador_paredes is not None)
                                 and None not in self.dimensoes
                                 and cfg["garra"]["aberta_us"] is not None
-                                and cfg["garra"]["fechada_us"] is not None
-                                and cfg["coleta"]["encaixe_min_cm"] is not None
-                                and cfg["coleta"]["encaixe_max_cm"] is not None)
+                                and cfg["garra"]["fechada_us"] is not None)
         self.referenciado = False
         self.marcha_missao = 0
         self.missao = dict(fase="pronto", origem=None, destino=None)
@@ -255,6 +263,7 @@ class Estacao:
                     sinal = {"w": 1, "s": -1, "pegar": 1, "t w": 1,
                              "entregar": self.marcha_missao, "explorar": self.marcha_missao,
                              "calibrar_encoder": self.marcha_missao}.get(self.acao, 0)
+                    modo_paredes = self.modo == "assistido" and getattr(self, "localizador_paredes", None) is not None
                     ult = getattr(self.controle.ponte, "ultimas", {})
                     pot_med = (
                         (abs(float(ult.get("esquerda", 0.0))) + abs(float(ult.get("direita", 0.0)))) * 0.5
@@ -274,7 +283,7 @@ class Estacao:
                     dt = max(0.0, min(0.25, agora - ultimo_t)) if ultimo_t is not None else 0.0
                     self._ultimo_amostra_t = agora
                     prev_x, prev_y = self.pose[0], self.pose[1]
-                    self.odom.atualizar(agora, atual, giro_eixo, sinal)
+                    self.odom.atualizar(agora, atual, giro_eixo, 0 if modo_paredes else sinal)
                     if self.acao != "explorar" or sinal == 0:
                         self._ultimo_tick_valor = atual
                         self._ultimo_tick_mov_t = agora
@@ -302,7 +311,7 @@ class Estacao:
                         if abs(omega_z) < GYRO_MAPA_MAX_GRAUS_S:
                             self.atualizar_mapa(us)
                     self.dados = dict(us=us, ticks=atual, gyro=omega_z, imu=imu,
-                                      pose=list(self.pose) if self.escala else None)
+                                      pose=list(self.pose) if self.escala or (modo_paredes and self.referenciado) else None)
                 self.fim.wait(.05)
         except Exception as exc:
             with self.lock:
@@ -342,6 +351,8 @@ class Estacao:
             ticks_atual = self.dados.get("ticks", 0)
             ticks_inicio = getattr(self, "ticks_inicio_mapa", None)
             enc_cal = getattr(self, "calibrador_encoder", None)
+            pose_paredes = (getattr(self, "localizador_paredes", None) is not None
+                            and self.modo == "assistido" and self.referenciado)
             encoder_cal = (
                 enc_cal.estado(self.escala)
                 if enc_cal is not None
@@ -368,19 +379,20 @@ class Estacao:
                         imu_cal=imu_cal,
                         encoder_cal=encoder_cal,
                         free=list(self.livre), walls=list(self.ocupado),
-                        path=list(self.trilha) if self.escala else [], tabuleiro=self.estado_tabuleiro(),
+                        path=list(self.trilha) if self.escala or pose_paredes else [], tabuleiro=self.estado_tabuleiro(),
                         exploracao={"pronto": self.pronto_exploracao, "fase": self.fase_exploracao},
                         visao_ativa=visao_ativa,
                         cube=list(cubo_missao) if cubo_missao is not None else None,
                         phase=self.fase_exploracao if self.modo == "missao" else None,
-                        distance_cm=round(getattr(self, "distancia_cm", 0.0), 1) if self.escala else None,
+                        distance_cm=round(getattr(self, "distancia_cm", 0.0), 1) if self.escala or pose_paredes else None,
                         odometer_ticks=max(0, int(ticks_atual) - int(ticks_inicio)) if ticks_inicio is not None else None,
                         cm_por_pulso=self.escala)
 
     def estado_tabuleiro(self):
         eco = self.dados["us"]["frente"]
+        paredes = getattr(self, "localizador_paredes", None) is not None
         casa_eco = None
-        if (self.referenciado and self.pronto_tabuleiro and self.controle.garra.posicao == "aberta"
+        if (not paredes and self.referenciado and self.pronto_tabuleiro and self.controle.garra.posicao == "aberta"
                 and eco["estado"] == "ok" and eco["idade_s"] <= 0.45):
             cfg = self.controle.coleta
             encaixe = (cfg["encaixe_min_cm"] + cfg["encaixe_max_cm"]) / 2
@@ -389,6 +401,8 @@ class Estacao:
         return dict(self.missao, pronto=self.pronto_tabuleiro, referenciado=self.referenciado,
                     divisoes=self.tabuleiro.divisoes, bloqueadas=sorted(self.tabuleiro.bloqueadas),
                     celula=self.tabuleiro.casa(self.pose[:2]) if self.referenciado else None,
+                    localizacao="paredes" if paredes else "encoder",
+                    referencia_automatica=paredes,
                     casa_eco_frontal=casa_eco)
 
     def pose_recente(self):
@@ -397,6 +411,26 @@ class Estacao:
             if self.falha or self.odom.instante is None or time.monotonic() - self.odom.instante > 0.25:
                 raise Bloqueado("Odometria indisponível ou desatualizada.")
             return tuple(self.pose)
+
+    def localizar_tabuleiro(self, rumo, *, depois=None):
+        prazo = time.monotonic() + 0.7 if depois is not None else 0
+        while True:
+            with self.lock:
+                pose = self.pose_recente()
+                leituras = self.us.atual(bruto=True)
+                agora = time.monotonic()
+                try:
+                    posicao = self.localizador_paredes.medir(pose, rumo, leituras, agora, depois=depois)
+                except Bloqueado:
+                    if agora >= prazo:
+                        raise
+                else:
+                    self.pose[:2] = posicao
+                    self.dados["pose"] = list(self.pose)
+                    self.distancia_cm += math.dist(posicao, pose[:2])
+                    self.atualizar_trilha()
+                    return tuple(self.pose)
+            self.stop.wait(.02)
 
     @contextmanager
     def marcha(self, sentido=1):
@@ -412,13 +446,57 @@ class Estacao:
     def referenciar(self, casa, rumo):
         if rumo not in RUMOS:
             raise ValueError("Escolha o rumo E, N, O ou S.")
-        x, y = self.tabuleiro.centro(casa)
-        if not self.tabuleiro.segmento((x, y), (x, y), self.dimensoes[0] + MARGEM_CM):
-            raise ValueError("O centro da casa inicial não tem espaço para o chassi.")
-        self.reiniciar_mapa(x, y, RUMOS[rumo])
+        angulo = RUMOS[rumo]
+        localizador = getattr(self, "localizador_paredes", None)
+        automatica = casa == "AUTO"
+        folga = self.dimensoes[0] + MARGEM_CM
+        if automatica:
+            if localizador is None:
+                raise ValueError("A detecção automática exige a localização por paredes.")
+        else:
+            x, y = self.tabuleiro.centro(casa)
+            if not self.tabuleiro.segmento((x, y), (x, y), folga):
+                raise ValueError(f"A casa {casa} não tem a folga de {folga:g} cm para iniciar. Escolha uma casa mais interna.")
+        if localizador is not None:
+            self.referenciado = False
+            try:
+                if automatica:
+                    x, y = self.detectar_posicao_inicial(angulo)
+                else:
+                    leituras = self.us.atual(bruto=True)
+                    x, y = localizador.medir((x, y, angulo), angulo, leituras, time.monotonic())
+            except Bloqueado as exc:
+                raise ValueError(str(exc)) from exc
+            if not self.tabuleiro.segmento((x, y), (x, y), folga):
+                raise ValueError("A posição medida não tem folga para o chassi. Afaste o AGV das paredes e dos obstáculos.")
+        self.reiniciar_mapa(x, y, angulo)
         self.referenciado = True
         self.missao = dict(fase="pronto", origem=None, destino=None)
         self.aviso = ""
+
+    def detectar_posicao_inicial(self, angulo):
+        depois = time.monotonic()
+        prazo = depois + 1.2
+        posicoes = []
+        while True:
+            leituras = self.us.atual(bruto=True)
+            agora = time.monotonic()
+            try:
+                ponto = self.localizador_paredes.estimar(angulo, leituras, agora, depois=depois)
+            except Bloqueado:
+                if agora >= prazo:
+                    raise
+            else:
+                posicoes.append(ponto)
+                if len(posicoes) == 2:
+                    break
+                depois = max(leitura.instante for leitura in leituras.values())
+            if self.fim.wait(.02):
+                raise Bloqueado("Detecção da posição interrompida.")
+        primeiro, segundo = posicoes
+        if math.dist(primeiro, segundo) > TOLERANCIA_PAREDES_CM:
+            raise Bloqueado("Os ecos variaram durante a detecção. Deixe o AGV parado e tente novamente.")
+        return tuple((a + b) / 2 for a, b in zip(primeiro, segundo))
 
     def reiniciar_mapa(self, x, y, rumo):
         ticks_agora = self.encoder.contar()
@@ -437,18 +515,28 @@ class Estacao:
             self.missao["fase"] = fase
 
     def entregar(self, origem, destino):
-        cfg = self.controle.coleta
-        tolerancia = max(TOLERANCIA_CM, (self.escala or 0) * 0.65)
-        eco_encaixe = (cfg["encaixe_min_cm"] + cfg["encaixe_max_cm"]) / 2
-        eco_inicial = self.controle.mov["folga_frente_cm"] + tolerancia + 1
-        aproximacao = max(APROXIMACAO_CM, eco_inicial - eco_encaixe)
-        if eco_encaixe + aproximacao + tolerancia > cfg["inicio_max_cm"]:
-            raise Bloqueado("A faixa de coleta não comporta a folga frontal de navegação.")
-        plano = self.tabuleiro.planejar(self.pose_recente()[:2], origem, destino, *self.dimensoes,
+        paredes = getattr(self, "localizador_paredes", None) is not None
+        localizar = self.localizar_tabuleiro if paredes else None
+        if paredes:
+            chassi, alcance, bloco = self.dimensoes
+            folga_bloco = chassi + MARGEM_CM + bloco + TOLERANCIA_PAREDES_CM
+            aproximacao = max(APROXIMACAO_CM, folga_bloco - alcance)
+        else:
+            cfg = self.controle.coleta
+            tolerancia = max(TOLERANCIA_CM, (self.escala or 0) * 0.65)
+            eco_encaixe = (cfg["encaixe_min_cm"] + cfg["encaixe_max_cm"]) / 2
+            eco_inicial = self.controle.mov["folga_frente_cm"] + tolerancia + 1
+            aproximacao = max(APROXIMACAO_CM, eco_inicial - eco_encaixe)
+            if eco_encaixe + aproximacao + tolerancia > cfg["inicio_max_cm"]:
+                raise Bloqueado("A faixa de coleta não comporta a folga frontal de navegação.")
+        pose = self.pose_recente()
+        if localizar is not None:
+            pose = localizar(rumo_cardinal(pose[2]))
+        plano = self.tabuleiro.planejar(pose[:2], origem, destino, *self.dimensoes,
                                       aproximacao=aproximacao)
         self.fase_missao("indo_ao_bloco")
         navegador = Navegador(self.controle, self.tabuleiro, self.dimensoes, self.pose_recente, self.marcha,
-                              escala=self.escala or 0)
+                              escala=self.escala or 0, localizar=localizar)
         navegador.executar(plano, origem, destino, self.fase_missao)
 
     def corrigir_pose(self, dx_cm, dy_cm):
@@ -522,13 +610,14 @@ class Estacao:
                 )
                 garra_cfg = getattr(self.controle.garra, "cfg", {}) or {}
                 coleta_cfg = getattr(self.controle, "coleta", {}) or {}
+                coleta_por_eco = self.pronto_exploracao and all(
+                    coleta_cfg.get(chave) is not None for chave in ("encaixe_min_cm", "encaixe_max_cm")
+                )
                 self.pronto_tabuleiro = (
-                    self.pronto_exploracao
+                    (coleta_por_eco or getattr(self, "localizador_paredes", None) is not None)
                     and None not in dims
                     and garra_cfg.get("aberta_us") is not None
                     and garra_cfg.get("fechada_us") is not None
-                    and coleta_cfg.get("encaixe_min_cm") is not None
-                    and coleta_cfg.get("encaixe_max_cm") is not None
                 )
                 self.reiniciar_mapa(0, 0, 0)
                 caminho = getattr(self, "caminho_config", None)
@@ -596,6 +685,8 @@ class Estacao:
             ):
                 raise ValueError("Controle ocupado.")
             if cmd == "calibrar_encoder":
+                if not getattr(self, "encoder_ativo", True):
+                    raise ValueError("O encoder está desativado na configuração.")
                 if self.dados is None:
                     raise ValueError("Aguardando leituras dos sensores.")
                 self.modo = "manual"
@@ -603,7 +694,10 @@ class Estacao:
                 self.rumo_alvo = None
                 argumentos = ()
             elif cmd in ("manual", "assistido", "missao", "tabuleiro"):
-                self.modo = "assistido" if cmd == "tabuleiro" else cmd
+                modo = "assistido" if cmd == "tabuleiro" else cmd
+                if getattr(self, "localizador_paredes", None) is not None and modo != self.modo:
+                    self.referenciado = False
+                self.modo = modo
                 self.aviso = ""
                 return
             argumentos = ()
@@ -623,7 +717,7 @@ class Estacao:
                 if len(partes) != 3 or partes[0] not in ("REFERENCIA", "ENTREGAR"):
                     raise ValueError("Use referência de pose ou entrega por casas no modo Assistido.")
                 if not self.pronto_tabuleiro or self.dados is None:
-                    raise ValueError("Calibre odometria, dimensões e garra antes de usar o tabuleiro.")
+                    raise ValueError("Configure a localização, as dimensões e a garra antes de usar o tabuleiro.")
                 if partes[0] == "REFERENCIA":
                     self.referenciar(partes[1], partes[2])
                     return

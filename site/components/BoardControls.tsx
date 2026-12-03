@@ -36,8 +36,12 @@ export function BoardControls({ board, locked, estimatedPickup, send, tr, transl
           return <span key={cell} className={classes} aria-label={label} title={label}>{cell}</span>;
         })}
       </div>
-      <p className="dashboardMuted" role="status">{translate(board.fase)}{board.origem && board.destino && ` · ${board.origem} → ${board.destino}`}</p>
-      {!board.pronto && <p className="dashboardNotice">{tr("Calibre encoder, dimensões e garra em config/agv.json.", "Calibrate the encoder, dimensions, and claw in config/agv.json.")}</p>}
+      <p className="dashboardMuted" role="status">
+        {translate(board.fase)}
+        {board.celula && ` · AGV ${board.celula}`}
+        {board.origem && board.destino && ` · ${board.origem} → ${board.destino}`}
+      </p>
+      {!board.pronto && <p className="dashboardNotice">{tr("Configure a localização, as dimensões e a garra em config/agv.json.", "Configure localization, dimensions, and claw in config/agv.json.")}</p>}
       <form onSubmit={(event) => {event.preventDefault(); void send(`referencia ${start} ${heading}`);}}>
         <div className="dashboardForm boardFields">
           <label>{tr("Casa inicial do AGV", "AGV start square")}
@@ -52,9 +56,22 @@ export function BoardControls({ board, locked, estimatedPickup, send, tr, transl
             </select>
           </label>
         </div>
-        <div className="dashboardActions"><button disabled={disabled || !available.includes(start)}>{tr("Confirmar pose inicial", "Confirm starting pose")}</button></div>
+        <div className="dashboardActions">
+          {board.referencia_automatica && (
+            <button type="button" disabled={disabled} onClick={() => void send(`referencia auto ${heading}`)}>
+              {tr("Detectar posição", "Detect position")}
+            </button>
+          )}
+          <button disabled={disabled || !available.includes(start)}>{tr("Confirmar pose inicial", "Confirm starting pose")}</button>
+        </div>
+        {board.referencia_automatica && (
+          <p className="dashboardMuted">
+            {tr("Alinhe o AGV às paredes e selecione a direção da frente. A casa detectada aparece no tabuleiro.", "Align the AGV with the walls and select its heading. The detected square appears on the board.")}
+          </p>
+        )}
       </form>
       <form onSubmit={(event) => {event.preventDefault(); void send(`entregar ${pickup} ${dropoff}`);}}>
+        {board.localizacao === "paredes" && <p className="dashboardMuted">{tr("Coloque o cubo no centro da casa de coleta.", "Place the cube in the center of the pickup square.")}</p>}
         <div className="dashboardForm boardFields">
           <label>{tr("Casa do bloco", "Block square")}
             <select className="dashboardSelect" disabled={disabled} value={available.includes(pickup) ? pickup : ""} onChange={(event) => setPickup(event.target.value)}>{placeholder}{options}</select>

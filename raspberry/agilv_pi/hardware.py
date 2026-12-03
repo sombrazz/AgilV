@@ -343,6 +343,7 @@ class Ultrassons:
             lado: deque(maxlen=JANELA_US.get(lado, 5)) for lado in self.sensores
         }
         self.leituras = {}
+        self.leituras_brutas = {}
         self.falha = None
         self.lock = Lock()
         self.fim = Event()
@@ -384,6 +385,7 @@ class Ultrassons:
                     filtrada = self._filtrar(lado, leitura)
                     with self.lock:
                         self.leituras[lado] = filtrada
+                        self.leituras_brutas[lado] = leitura
                     decorrido = time.monotonic() - leitura.instante
                     if self.fim.wait(max(SILENCIO_POS_ECO_S, CICLO_MIN_US_S - decorrido)):
                         return
@@ -391,11 +393,11 @@ class Ultrassons:
             with self.lock:
                 self.falha = exc
 
-    def atual(self):
+    def atual(self, *, bruto=False):
         with self.lock:
             if self.falha is not None:
                 raise RuntimeError(f"Falha no leitor de ultrassom. {self.falha}") from self.falha
-            return self.leituras.copy()
+            return (self.leituras_brutas if bruto else self.leituras).copy()
 
     def encerrar(self):
         self.fim.set()
@@ -405,7 +407,10 @@ class Ultrassons:
 class Encoder:
     def __init__(self, gpio, chip, recursos, cfg):
         pino = cfg["gpio"]
-        self.pulsos_por_volta = cfg["pulsos_por_volta"]
+        self.pulsos_por_volta = cfg["pulsos_por_volta"] if pino is not None else None
+        self.alerta = None
+        if pino is None:
+            return
         gpio.gpio_claim_alert(chip, pino, gpio.RISING_EDGE, gpio.SET_PULL_UP)
         set_debounce = getattr(gpio, "gpio_set_debounce_micros", None)
         if callable(set_debounce):
@@ -414,7 +419,7 @@ class Encoder:
         recursos.callback(self.alerta.cancel)
 
     def contar(self):
-        return self.alerta.tally()
+        return self.alerta.tally() if self.alerta is not None else 0
 
 
 class Mpu6050:

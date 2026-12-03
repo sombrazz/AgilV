@@ -44,7 +44,7 @@
     "passo_s": 0.10,
     "inicio_max_cm": 35,
     "encaixe_min_cm": 2,
-    "encaixe_max_cm": null,
+    "encaixe_max_cm": 4.3,
     "limite_s": 8
   },
   "tabuleiro": {
@@ -52,8 +52,13 @@
     "bloqueadas": [],
     "cm_por_pulso": 7.5,
     "sinal_giro": 1,
-    "raio_chassi_cm": 10.5,
-    "alcance_garra_cm": null,
-    "raio_bloco_cm": null
+    "raio_chassi_cm": 18,
+    "alcance_garra_cm": 12.5,
+    "raio_bloco_cm": 2.83,
+    "localizacao_paredes": {
+      "frente": [9.5, 0],
+      "esquerda": [0, 5.5],
+      "direita": [0, -5.5]
+    }
   }
 }

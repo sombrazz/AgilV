@@ -92,7 +92,8 @@ def validar(cfg):
         registrar(f"ultrassons.{lado}.echo", echo)
 
     encoder = cfg["encoder"]
-    registrar("encoder.gpio", encoder["gpio"])
+    if encoder["gpio"] is not None:
+        registrar("encoder.gpio", encoder["gpio"])
     if encoder["pulsos_por_volta"] is not None:
         inteiro(encoder["pulsos_por_volta"], "encoder.pulsos_por_volta", 1, 100_000)
     imu = cfg["imu"]
@@ -136,6 +137,17 @@ def validar(cfg):
     sinal = tabuleiro.get("sinal_giro", 1)
     if type(sinal) is not int or sinal not in (-1, 1):
         raise ValueError("tabuleiro.sinal_giro deve ser 1 ou -1.")
+    sensores_cm = tabuleiro.get("localizacao_paredes")
+    if sensores_cm is not None:
+        if not isinstance(sensores_cm, dict) or set(sensores_cm) != set(DIRECOES):
+            raise ValueError("tabuleiro.localizacao_paredes deve informar frente, esquerda e direita.")
+        for lado in DIRECOES:
+            campo = f"tabuleiro.localizacao_paredes.{lado}"
+            offset = sensores_cm[lado]
+            if not isinstance(offset, list) or len(offset) != 2:
+                raise ValueError(f"{campo} precisa de duas coordenadas em cm.")
+            for coordenada in offset:
+                numero(coordenada, campo, -60, 60)
     for campo, minimo, maximo in (("cm_por_pulso", 0.0001, 25), ("raio_chassi_cm", 1, 60),
                                    ("alcance_garra_cm", 1, 60), ("raio_bloco_cm", 0.5, 25)):
         valor = tabuleiro.get(campo)

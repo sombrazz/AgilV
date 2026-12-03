@@ -48,6 +48,8 @@ Para servir a exportação apenas como demonstração, use `python3 painel.py`. 
 
 ### Câmera do Raspberry e YOLO best.pt
 
+Em **Câmera e visão**, selecione **FPV** e clique em **Ativar câmera** para ver a imagem crua. O painel usa o endereço do Raspberry já configurado e abre o stream na porta `8000`. O modo **YOLO** usa o servidor de visão no notebook para mostrar o vídeo anotado e as detecções.
+
 A dashboard exibe o vídeo anotado, as classes/confianças e os FPS em **Visão da câmera**. O processo do Pi transmite a imagem; o notebook executa o modelo de `ready_nn/train/runs/shapes_yolo11n/weights/best.pt`. O servidor HTTP de visão já existe em `ready_nn/servidor_visao.py`. Os inicializadores desta pasta usam seu caminho absoluto, independentemente da pasta atual, e recusam pesos ausentes. Mantenha as pastas `raspberry` e `ready_nn` lado a lado. A pasta externa `ready_nn` não foi modificada por esta integração.
 
 No Pi, instale `python3-picamera2` para câmera CSI e execute em terminais separados, a partir da pasta `raspberry`:
