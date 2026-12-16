@@ -1,17 +1,26 @@
-<div align="center">
+![AgilV — Robótica móvel autônoma](docs/media/agilv.svg)
 
-# AGILV — Autonomia em Movimento
+**Como levar um bloco até o destino quando o robô ainda não conhece a sala?** O AgilV explora o ambiente sobre esteiras, estima a própria posição e usa a câmera para identificar o alvo. O projeto reúne um protótipo com Raspberry Pi 4, um simulador de navegação e uma estação web 3D.
 
-**Plataforma educacional de robótica móvel autônoma com tração por esteiras, baseada em Raspberry Pi 4, com simulador físico desktop, estação web 3D e visão computacional.**
+[Ver demonstrações](#demonstrações) · [Entender a arquitetura](#arquitetura-do-ecossistema) · [Executar localmente](#como-executar) · [Consultar validação](#testes-e-validação)
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Three.js](https://img.shields.io/badge/Three.js-R3F-000000?style=flat-square&logo=threedotjs&logoColor=white)](https://threejs.org/)
-[![Raspberry Pi 4](https://img.shields.io/badge/Raspberry%20Pi-4%20Model%20B-A22846?style=flat-square&logo=raspberrypi&logoColor=white)](https://www.raspberrypi.com/)
-[![YOLO](https://img.shields.io/badge/Vis%C3%A3o-YOLO%20%7C%20OpenCV-111F68?style=flat-square&logo=opencv&logoColor=white)](https://docs.ultralytics.com/)
+## Demonstrações
 
-</div>
+### 01 / Exploração no simulador desktop
+
+À esquerda, a arena mostra a trajetória do robô. À direita, o mapa começa quase vazio e ganha contornos conforme os sensores simulados detectam as paredes. O controlador precisa decidir para onde ir usando apenas o que já conseguiu observar.
+
+![Exploração no modo clássico com trajetória, leituras e mapa de ocupação](docs/media/simulator.gif)
+
+*Modo clássico · cenário vazio · reprodução acelerada de 35 segundos simulados.*
+
+### 02 / Missão na estação web
+
+A estação permite acompanhar uma missão pelo navegador. Nesta captura, o veículo avançou **30 cm** e o mapa já registra **39 células**. O trecho à frente do veículo mostra a leitura do ultrassom frontal.
+
+![Estação web com missão em execução, mapa 3D e telemetria simulada](docs/media/station.png)
+
+*Fonte de telemetria: simulador local da estação web. As duas demonstrações são independentes e não representam testes no robô físico.*
 
 ---
 
@@ -48,26 +57,10 @@ O objetivo do projeto é permitir que o veículo opere em ambientes internos —
 
 Na operação integrada em rede local, o **Raspberry Pi 4** concentra o acionamento de motores/servos, leitura de sensores e transmissão de vídeo, enquanto o **notebook** hospeda a estação web e executa a inferência de visão computacional — evitando sobrecarregar o loop de controle embarcado com YOLO/PyTorch.
 
-```mermaid
-flowchart LR
-    subgraph PI["Raspberry Pi 4 (Robô Físico)"]
-        HW["Hardware<br/>L298N · 2 Servos · 3× HC-SR04<br/>Encoder · MPU-6050 · Câmera"]
-        CTRL["Controlador & API<br/>raspberry/painel.py<br/>HTTP :8080"]
-        CAM["Stream de Câmera<br/>visao.iniciar_camera<br/>MJPEG :8000"]
-        HW <--> CTRL
-        HW --> CAM
-    end
+![Arquitetura do AgilV com controle e câmera no Raspberry Pi e processamento de visão e painel no notebook](docs/media/architecture.svg)
 
-    subgraph NOTEBOOK["Notebook / Estação Local"]
-        VISION["Servidor de Visão<br/>ready_nn/servidor_visao.py<br/>YOLO11n best.pt · HTTP :8090"]
-        WEB["Site & Dashboard Web<br/>site/ (Next.js + Three.js)<br/>HTTP :3000"]
-        SIM["Simulador Desktop<br/>simulator/ (Python + Pygame)<br/>Offline / Independente"]
-    end
+O simulador desktop funciona de forma independente, sem conexão com o Raspberry Pi.
 
-    CAM -- "GET /stream.mjpg" --> VISION
-    WEB <-- "GET /api/estado<br/>POST /api/comando" --> CTRL
-    WEB <-- "GET /deteccoes<br/>GET /stream.mjpg" --> VISION
-```
 
 | Serviço | Onde executa | Porta padrão | Responsabilidade |
 | --- | --- | :---: | --- |
